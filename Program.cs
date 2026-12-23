@@ -43,6 +43,8 @@ internal static class Program
             }
             bool zeroAtSix = args.LastOrDefault() == "--zero-at-18";
             if (zeroAtSix) args = args[..^1];
+            bool fullMonth = args.FirstOrDefault()=="--report" && args.LastOrDefault()=="--full-month";
+            if (fullMonth) args = args[..^1];
             if (args.Length is 3 or 4 && args[0] is "--convert" or "--report")
             {
                 var input = ExcelInput.Read(args[1], args.ElementAtOrDefault(3));
@@ -50,7 +52,7 @@ internal static class Program
                 var result = Rules.Calculate(input);
                 if(args[0]=="--report")
                 {
-                    var view=new Analysis([new Period(result,args[1],args.ElementAtOrDefault(3))]).View(new());
+                    var view=new Analysis([new Period(result,args[1],args.ElementAtOrDefault(3))]).View(new(Full:fullMonth));
                     Reports.Save(view,args[2]);Console.WriteLine(view.Scope+"  "+view.Caption);return 0;
                 }
                 ExcelOutput.Save(result, args[2]);
@@ -58,7 +60,7 @@ internal static class Program
                 foreach (var warning in result.Warnings) Console.WriteLine(warning);
                 return 0;
             }
-            Console.Error.WriteLine("GPOutput --convert GP.xlsx result.xlsx [sample.xlsx] [--zero-at-18] | --report GP.xlsx output.html|output.xlsx [sample.xlsx] | --demo output.html|output.xlsx | --benchmark metrics.txt | --self-test [report.txt]");
+            Console.Error.WriteLine("GPOutput --convert GP.xlsx result.xlsx [sample.xlsx] [--zero-at-18] | --report GP.xlsx output.html|output.xlsx [sample.xlsx] [--full-month] [--zero-at-18] | --demo output.html|output.xlsx | --benchmark metrics.txt | --self-test [report.txt]");
             return 2;
         }
         catch (Exception ex)

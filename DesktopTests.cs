@@ -27,12 +27,12 @@ internal sealed partial class MainWindow
     void SavePicture(Form form,string key)
     {
         Application.DoEvents();form.Refresh();Application.DoEvents();
-        using var bmp=new Bitmap(form.Width,form.Height);
-        form.DrawToBitmap(bmp,new(Point.Empty,form.Size));
-        var origin=form.PointToScreen(Point.Empty)-new Size(form.Left,form.Top);
-        using var crop=bmp.Clone(new Rectangle(origin,form.ClientSize),PixelFormat.Format24bppRgb);
+        // The headless runner's screen coordinates can differ from the non-client
+        // frame. Capture a borderless form directly, without copying screen pixels.
+        using var bmp=new Bitmap(form.Width,form.Height,PixelFormat.Format24bppRgb);
+        form.DrawToBitmap(bmp,new(Point.Empty,bmp.Size));
         using var output=new FileStream(Path.Combine(captureDir!,key+".png"),FileMode.CreateNew);
-        crop.Save(output,ImageFormat.Png);
+        bmp.Save(output,ImageFormat.Png);
     }
     // Automated documentation uses only a self-contained fictional fixture, never a user's workbooks or settings.
     public static void Screenshots(string directory)
@@ -43,9 +43,9 @@ internal sealed partial class MainWindow
         if(Environment.GetEnvironmentVariable("GP_DEMO_FONT") is string file)
         {
             if(AddFontResourceExW(file,16,IntPtr.Zero)==0)throw new IOException("Demo font unavailable");
-            fonts.AddFontFile(file);Face=fonts.Families[0].Name;
+            fonts.AddFontFile(file);demoFamily=fonts.Families[0];
         }
-        using var ui=new MainWindow(test:true){captureDir=directory};
+        using var ui=new MainWindow(test:true){captureDir=directory,FormBorderStyle=FormBorderStyle.None};
         ui.Show();ui.ClientSize=new(1430,862);ui.Arrange();ui.SavePicture(ui,"start");
         var data=Demo.Data();
         if(data.Any(m=>m.Input.People.Any(p=>p.Name!=$"成员 {p.Row-1:000}")))throw new InvalidDataException("Demo names");

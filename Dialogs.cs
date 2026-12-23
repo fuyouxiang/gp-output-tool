@@ -10,6 +10,7 @@ internal sealed partial class MainWindow
     bool Present(Form dlg,string key)
     {
         if(captureDir==null)return dlg.ShowDialog(this)==DialogResult.OK;
+        var size=dlg.ClientSize;dlg.FormBorderStyle=FormBorderStyle.None;dlg.ClientSize=size;
         dlg.Show(this);SavePicture(dlg,key);dlg.Close();return false;
     }
     Form Dialog(string title, int height) => new()

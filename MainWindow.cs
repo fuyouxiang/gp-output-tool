@@ -4,7 +4,8 @@ namespace GpOutput;
 internal sealed partial class MainWindow : Form
 {
     internal static readonly Color Navy=Hex("17324D"),Teal=Hex("087E74"),Paper=Hex("F2F6F9"),Night=Hex("071828");
-    internal static string Face="Microsoft YaHei UI";
+    static FontFamily? demoFamily;
+    static Font UiFont(float size,FontStyle style=FontStyle.Regular)=>demoFamily==null?new Font("Microsoft YaHei UI",size,style):new Font(demoFamily,size,style);
     static Color Hex(string s)=>ColorTranslator.FromHtml("#"+s);
     static readonly string[] Pages=["数据总览","数据导入","产出管理","项目大盘","人员分析","预警中心","数据大屏","系统设置"];
     readonly List<Period> months=[];
@@ -44,7 +45,7 @@ internal sealed partial class MainWindow : Form
         var key=value??Key(box);box.BeginUpdate();box.Items.Clear();box.Items.Add(new Item("",any));box.Items.AddRange(items.Cast<object>().ToArray());Choose(box,key);box.EndUpdate();
     }
     Period? Selected=>months.FirstOrDefault(m=>m.Label==Key(month))??months.LastOrDefault();
-    static Label LabelFor(string text,float size=10,bool strong=false)=>new(){Text=text,AutoEllipsis=true,TextAlign=ContentAlignment.MiddleLeft,ForeColor=Navy,Margin=Padding.Empty,Font=new Font(Face,size,strong?FontStyle.Bold:FontStyle.Regular)};
+    static Label LabelFor(string text,float size=10,bool strong=false)=>new(){Text=text,AutoEllipsis=true,TextAlign=ContentAlignment.MiddleLeft,ForeColor=Navy,Margin=Padding.Empty,Font=UiFont(size,strong?FontStyle.Bold:FontStyle.Regular)};
     static Button ActionButton(string text,bool main=false)=>new(){Text=text,Height=34,Width=112,Margin=new(0,1,8,1),Cursor=Cursors.Hand,FlatStyle=FlatStyle.Flat,FlatAppearance={BorderSize=main?0:1,BorderColor=Hex("CCDAE2")},BackColor=main?Teal:Color.White,ForeColor=main?Color.White:Navy,UseVisualStyleBackColor=false};
     Button Btn(string text,Action action,int width=110,bool main=false)
     {
@@ -54,7 +55,7 @@ internal sealed partial class MainWindow : Form
     bool Confirm(string question)=>MessageBox.Show(this,question,"GP 产出助手",MessageBoxButtons.YesNo,MessageBoxIcon.Question)==DialogResult.Yes;
     public MainWindow(string[]? files=null,bool test=false)
     {
-        SuspendLayout();Text="GP 产出助手   /   v1.1.0";Font=new Font(Face,9.5f);AutoScaleDimensions=new SizeF(96,96);AutoScaleMode=AutoScaleMode.Dpi;
+        SuspendLayout();Text="GP 产出助手   /   v1.1.0";Font=UiFont(9.5f);AutoScaleDimensions=new SizeF(96,96);AutoScaleMode=AutoScaleMode.Dpi;
         MinimumSize=new(1080,710);ClientSize=new(1400,850);BackColor=Paper;StartPosition=FormStartPosition.CenterScreen;AllowDrop=true;KeyPreview=true;
         var logo=LabelFor("    GP   产出助手",13,true);logo.ForeColor=Color.White;logo.SetBounds(0,18,166,48);bar.Controls.Add(logo);
         var version=LabelFor("        v1.1.0   /   离线版",8.5f);version.ForeColor=Hex("B7CEDB");version.SetBounds(0,58,166,26);bar.Controls.Add(version);
@@ -73,7 +74,7 @@ internal sealed partial class MainWindow : Form
         dates.Click+=(_,_)=>RangeDialog();add.Click+=(_,_)=>Pick();save.Click+=async(_,_)=>await Export("month");html.Click+=async(_,_)=>await Export("html");excel.Click+=async(_,_)=>await Export("xlsx");
         cancel.Click+=(_,_)=>operation?.Cancel();open.Click+=(_,_)=>{try{if(saved!=null)Process.Start(new ProcessStartInfo(saved){UseShellExecute=true});}catch(Exception ex){Error(ex.Message);}};
         grid.DefaultCellStyle=new DataGridViewCellStyle{BackColor=Color.White,ForeColor=Navy,SelectionBackColor=Hex("D4F0EA"),SelectionForeColor=Navy,Padding=new Padding(6,0,4,0)};
-        grid.ColumnHeadersDefaultCellStyle=new DataGridViewCellStyle{BackColor=Hex("DDEAF1"),ForeColor=Navy,SelectionBackColor=Hex("DDEAF1"),Padding=new Padding(5,0,2,0),Font=new Font(Face,9,FontStyle.Bold)};
+        grid.ColumnHeadersDefaultCellStyle=new DataGridViewCellStyle{BackColor=Hex("DDEAF1"),ForeColor=Navy,SelectionBackColor=Hex("DDEAF1"),Padding=new Padding(5,0,2,0),Font=UiFont(9,FontStyle.Bold)};
         grid.AlternatingRowsDefaultCellStyle.BackColor=Hex("F8FBFD");grid.RowTemplate.Height=33;
         grid.CellValueNeeded+=(_,e)=>{if(e.RowIndex>=0&&e.RowIndex<order.Length&&e.ColumnIndex>=0&&e.ColumnIndex<current.Titles.Length)e.Value=current.Rows[order[e.RowIndex]][e.ColumnIndex];};
         grid.CellFormatting+=StyleCell;grid.CellDoubleClick+=(_,e)=>{if(e.RowIndex>=0)Drill(order[e.RowIndex]);};grid.ColumnHeaderMouseClick+=(_,e)=>SortColumn(e.ColumnIndex);
