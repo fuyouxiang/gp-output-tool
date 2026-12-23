@@ -14,10 +14,15 @@ internal static class Program
         try
         {
 #if WINDOWS
+            Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException);
             ApplicationConfiguration.Initialize();
-            if (args.Length == 0 || (args.Length == 1 && args[0].EndsWith(".xlsx", StringComparison.OrdinalIgnoreCase)))
+            if(args.Length==2&&args[0]=="--screenshots")
             {
-                Application.Run(new MainWindow(args.FirstOrDefault()));
+                MainWindow.Screenshots(args[1]);return 0;
+            }
+            if (args.All(x=>x.EndsWith(".xlsx",StringComparison.OrdinalIgnoreCase)))
+            {
+                Application.Run(new MainWindow(args));
                 return 0;
             }
 #endif
@@ -28,19 +33,32 @@ internal static class Program
                 Console.WriteLine(result);
                 return 0;
             }
+            if (args.Length == 2 && args[0] == "--benchmark" && args[1].EndsWith(".txt") && !File.Exists(args[1]))
+            {
+                var metrics=Demo.Measure();File.WriteAllText(args[1],metrics);Console.WriteLine(metrics);return 0;
+            }
+            if (args.Length == 2 && args[0] == "--demo")
+            {
+                Reports.Save(new Analysis(Demo.Data()).View(new()),args[1]);return 0;
+            }
             bool zeroAtSix = args.LastOrDefault() == "--zero-at-18";
             if (zeroAtSix) args = args[..^1];
-            if (args.Length is 3 or 4 && args[0] == "--convert")
+            if (args.Length is 3 or 4 && args[0] is "--convert" or "--report")
             {
                 var input = ExcelInput.Read(args[1], args.ElementAtOrDefault(3));
-                input.ZeroAtSix = zeroAtSix;
+                input.ZeroAtSix = zeroAtSix; input.Options=Preferences.Load(Preferences.FileName);
                 var result = Rules.Calculate(input);
+                if(args[0]=="--report")
+                {
+                    var view=new Analysis([new Period(result,args[1],args.ElementAtOrDefault(3))]).View(new());
+                    Reports.Save(view,args[2]);Console.WriteLine(view.Scope+"  "+view.Caption);return 0;
+                }
                 ExcelOutput.Save(result, args[2]);
                 Console.WriteLine(result.Caption);
                 foreach (var warning in result.Warnings) Console.WriteLine(warning);
                 return 0;
             }
-            Console.Error.WriteLine("GPOutput --convert GP.xlsx result.xlsx [sample.xlsx] [--zero-at-18]  |  --self-test [report.txt]");
+            Console.Error.WriteLine("GPOutput --convert GP.xlsx result.xlsx [sample.xlsx] [--zero-at-18] | --report GP.xlsx output.html|output.xlsx [sample.xlsx] | --demo output.html|output.xlsx | --benchmark metrics.txt | --self-test [report.txt]");
             return 2;
         }
         catch (Exception ex)

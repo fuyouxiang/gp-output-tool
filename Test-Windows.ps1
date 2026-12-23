@@ -15,3 +15,54 @@ Copy-Item $testLog (Join-Path $target 'SelfTest.txt') -Force
 $hash = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLowerInvariant()
 "$hash  GPOutput.exe" | Set-Content (Join-Path $target 'SHA256SUMS.txt') -Encoding ascii
 Write-Host "Verified Windows x64 binary, SHA-256 $hash"
+
+function Invoke-GpTest([string] $Command, [string] $Destination) {
+    $app = Start-Process -FilePath $exe -WorkingDirectory $target -ArgumentList @($Command, $Destination) -PassThru -Wait -RedirectStandardError (Join-Path $target 'failure.log')
+    if ($app.ExitCode -ne 0) {
+        Get-Content (Join-Path $target 'failure.log') -Encoding utf8
+        throw "GPOutput $Command failed ($($app.ExitCode))"
+    }
+}
+$run = [guid]::NewGuid().ToString('N')
+Invoke-GpTest '--benchmark' "$run.txt"
+Copy-Item (Join-Path $target "$run.txt") (Join-Path $target 'Benchmark.txt') -Force
+Get-Content (Join-Path $target 'Benchmark.txt')
+foreach ($ext in @('html','xlsx')) {
+    Invoke-GpTest '--demo' "$run.$ext"
+    Copy-Item (Join-Path $target "$run.$ext") (Join-Path $target "Demo.$ext") -Force
+}
+if ($env:GITHUB_ACTIONS -eq 'true') {
+    $tag = 'v' + ([xml](Get-Content -Raw GpOutput.csproj)).SelectSingleNode('/Project/PropertyGroup/Version').InnerText
+    if (!(Test-Path "docs/$tag/overview.png")) {
+        # The CI runner might not include Simplified Chinese fonts. Only use this font for fixture screenshots.
+        $font = Join-Path $target 'NotoSansSC.ttf'
+        Invoke-WebRequest 'https://raw.githubusercontent.com/google/fonts/main/ofl/notosanssc/NotoSansSC%5Bwght%5D.ttf' -OutFile $font -MaximumRetryCount 2
+        if ((Get-FileHash $font).Hash -ne 'a3041811a78c361b1de50f953c805e0244951c21c5bd412f7232ef0d899af0da') { throw 'Unexpected CI font hash' }
+        python -m pip install --disable-pip-version-check --no-deps fonttools==4.59.2
+        if ($LASTEXITCODE -ne 0) { throw 'Cannot prepare font' }
+        $env:GP_DEMO_FONT = Join-Path $target 'DemoSans.ttf'
+        @'
+from fontTools.ttLib import TTFont
+from fontTools.varLib.instancer import instantiateVariableFont
+import os
+font = instantiateVariableFont(TTFont('out/NotoSansSC.ttf'), {'wght':400})
+values = {1:'Demo Sans SC',2:'Regular',4:'Demo Sans SC',6:'DemoSansSC',16:'Demo Sans SC',17:'Regular'}
+for row in font['name'].names:
+    if row.nameID in values:
+        row.string = values[row.nameID].encode(row.getEncoding())
+font.save(os.environ['GP_DEMO_FONT'])
+'@ | python -
+        if ($LASTEXITCODE -ne 0) { throw 'Cannot instantiate font' }
+        Invoke-GpTest '--screenshots' 'pictures'
+        # Check the offline HTML export with a local font for this CI capture only.
+        $markup = Get-Content 'out/Demo.html' -Raw -Encoding utf8
+        $fontData = [Convert]::ToBase64String([IO.File]::ReadAllBytes($env:GP_DEMO_FONT))
+        $css = "<style>@font-face{font-family:DemoSC;src:url(data:font/ttf;base64,$fontData)}body,button,input{font-family:DemoSC!important}</style>"
+        $markup.Replace("default-src 'none';", "default-src 'none'; font-src data:;").Replace('</head>',"$css</head>") | Set-Content out/Preview.html -Encoding utf8
+        $chrome = Join-Path $env:ProgramFiles 'Google/Chrome/Application/chrome.exe'
+        $preview = ([Uri](Resolve-Path out/Preview.html).Path).AbsoluteUri
+        $browserTest = Start-Process -FilePath $chrome -WorkingDirectory $target -ArgumentList @('--headless','--disable-gpu','--disable-background-networking','--no-first-run','--user-data-dir=demo-profile','--window-size=1440,1050','--virtual-time-budget=3000','--screenshot=pictures/html.png',$preview) -PassThru -Wait
+        if (!(Test-Path 'out/pictures/html.png')) { throw 'HTML capture failed' }
+        Get-ChildItem out/pictures/*.png | Select-Object Name, Length
+    }
+}

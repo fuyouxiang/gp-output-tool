@@ -3,7 +3,10 @@ using System.Text.RegularExpressions;
 
 namespace GpOutput;
 
-internal record Entry(string Text = "", string Fill = "FFFFFF", string Ink = "000000");
+internal record Entry(string Text = "", string Fill = "FFFFFF", string Ink = "000000")
+{
+    public Kind Type { get; } = Rules.Classify(Text);
+}
 internal record Lane(int Row, Entry[] Days);
 internal record Employee(int Row, string Name, List<Lane> Lanes)
 {
@@ -14,24 +17,26 @@ internal record Employee(int Row, string Name, List<Lane> Lanes)
     public bool Probation { get; set; }
     public DateTime? PriorHire { get; set; }
     public Entry Fallback { get; set; } = new();
-    public bool HasProject => Lanes.Any(l => l.Days.Any(c => Rules.Classify(c.Text) == Kind.Project));
+    public bool HasProject => Lanes.Any(l => l.Days.Any(c => c.Type == Kind.Project));
 }
-internal record Schedule(DateTime Month, string Sheet, bool[] Rest, List<Employee> People, List<string> Notes)
+internal record Schedule(DateTime Month, string Sheet, bool[] Rest, List<Employee> People, List<Issue> Notes)
 {
+    public Preferences Options { get; set; } = new();
     public bool ZeroAtSix { get; set; }
     public int Length => Rest.Length - 1;
     public IEnumerable<int> Dates => Enumerable.Range(1, Length);
     public int Workdays => Dates.Count(d => !Rest[d]);
 }
 internal record Day(decimal? Amount, string Fill);
-internal record Detail(int Row, string Name, Entry Project, string NameFill, Day[] Days, int Overtime)
+internal record Detail(int Row, string Name, Entry Project, string NameFill, Day[] Days, int Overtime, int First, int Last, bool NonProject, Lane Source)
 {
-    public decimal Total => Days.Sum(d => d.Amount ?? 0);
+    public decimal Total { get; } = Days.Sum(d => d.Amount ?? 0);
     public bool External => Rules.External(Project.Text);
 }
 internal record Summary(Employee Person, List<Detail> Items, int? Attendance);
-internal record Result(Schedule Input, List<Summary> Groups, List<string> Warnings)
+internal record Result(Schedule Input, List<Summary> Groups, List<Issue> Issues)
 {
+    public IEnumerable<string> Warnings => Issues.Select(i=>i.Message);
     public IEnumerable<Detail> Lines => Groups.SelectMany(g => g.Items);
     public decimal Total => Lines.Sum(l => l.Total);
     public int Attendance => Groups.Sum(g => g.Attendance ?? 0);
@@ -79,16 +84,16 @@ internal static partial class Rules
         decimal amount = hours <= 12m ? (hours - 9m) / 10m : 0.3m + (hours - 12m) * 0.7m / 6m;
         return decimal.Round(Math.Clamp(amount, 0, 1), 1, MidpointRounding.AwayFromZero);
     }
-    public static void Infer(Employee p, Entry name, List<string> notes)
+    public static void Infer(Employee p, Entry name, List<Issue> notes)
     {
         var events = p.Lanes.SelectMany(l => l.Days.Select((c, d) => (c, d, l)))
-            .Where(e => Classify(e.c.Text) is not (Kind.Empty or Kind.Note)).OrderBy(e => e.d).ToArray();
+            .Where(e => e.c.Type is not (Kind.Empty or Kind.Note)).OrderBy(e => e.d).ToArray();
         if (HireInk(name.Ink) || (events.Length != 0 && events.Any(e => e.d == events[0].d && HireInk(e.c.Ink))))
             p.Start = events.Length == 0 ? null : events[0].d;
         p.Probation = TrialColor(name.Fill);
-        foreach (var (c, d, l) in events.Where(e => Classify(e.c.Text) == Kind.Departure))
+        foreach (var (c, d, l) in events.Where(e => e.c.Type == Kind.Departure))
         {
-            if (p.End.HasValue && p.End != d) { notes.Add($"GP 第 {p.Row} 行存在多个离职日，暂取最早日期。"); continue; }
+            if (p.End.HasValue && p.End != d) { notes.Add(new("multipleExit",l.Row,d,d,"存在多个离职日，暂取最早日期。","请核对离职日。", c.Text)); continue; }
             p.End = d;
             string next = d + 1 < l.Days.Length ? l.Days[d + 1].Text : "";
             string time = ParseTime(c.Text);
@@ -98,20 +103,21 @@ internal static partial class Rules
         if (events.Length > 0 && !p.HasProject && events.Any(e => e.c.Text.Contains("产假")))
             p.Fallback = new("产假", Amber);
     }
-    private static string Fill(Employee p, string project) => p.End != null ? Red : External(project) ? Blue :
-        p.Start != 0 ? Green : project == "培训班" ? Yellow : project == "内培" ? Pink : p.Probation ? Amber : White;
+    private static string Fill(Employee p, string project, bool non) => p.End != null ? Red : External(project) ? Blue :
+        p.Start != 0 ? Green : non && project.Contains("内培") ? Pink : non && project.Contains("培训") ? Yellow : p.Probation ? Amber : White;
 
     // A leave belongs to the previous project, or the first project if leave precedes it.
     // Start a new segment on every transition, including A → B → A.
-    private static List<Detail> Split(Schedule s, Employee p, Lane lane, List<string> warnings)
+    private static List<Detail> Split(Schedule s, Employee p, Lane lane, List<Issue> warnings)
     {
         var cells = lane.Days;
         int first = Math.Max(p.Start ?? 1, 1), last = p.End ?? s.Length;
-        bool HasProject(int d) => Classify(cells[d].Text) == Kind.Project;
+        bool HasProject(int d) => cells[d].Type == Kind.Project;
         var projects = s.Dates.Where(d => d >= first && d <= last && HasProject(d)).ToArray();
         var starts = projects.Where((d, i) => i == 0 || cells[d].Text != cells[projects[i - 1]].Text).ToList();
         if (starts.Count == 0) starts.Add(first);
-        if (s.Dates.Any(d => (d < first || d > last) && HasProject(d))) warnings.Add($"GP 第 {lane.Row} 行在任职日期外有排班，已忽略。");
+        foreach (int d in s.Dates.Where(d => (d < first || d > last) && HasProject(d)))
+            warnings.Add(new("outside",lane.Row,d,d,"任职日期外的排班已忽略。","核对入离职日或修改 GP。",cells[d].Text,cells[d].Text));
         var lines = new List<Detail>();
         for (int i = 0; i < starts.Count; i++)
         {
@@ -122,11 +128,21 @@ internal static partial class Rules
                 var shades = projects.Where(d => d >= a && d <= b).GroupBy(d => cells[d].Fill)
                     .OrderByDescending(g => g.Count()).ThenByDescending(g => g.Last()).ToArray();
                 project = project with { Fill = shades[0].Key };
-                if (shades.Length > 1) warnings.Add($"GP 第 {lane.Row} 行的「{project.Text}」有多种底色，采用最常用的 #{project.Fill}，次数相同取最后出现的颜色。");
+                if (shades.Length > 1) warnings.Add(new("color",lane.Row,a,b,$"项目底色不同，已采用 #{project.Fill}。","按众数取色，并列时取最后出现的颜色。",Project:project.Text,Level:"提示"));
             }
             string key = project.Text;
-            if (key == "") warnings.Add($"GP 第 {lane.Row} 行没有项目，项目格保留空白。可在人员校对中补填。");
-            bool ext = External(key), training = Training(key);
+            if (key == "") warnings.Add(new("noProject",lane.Row,0,0,"没有项目，保留空白。","可在人员校对中补填。"));
+            var matches = s.Options.Matches(key);
+            bool ext = External(key), training = !ext && matches.Length>0;
+            if (matches.Length>0)
+            {
+                bool exit = p.End>=a && p.End<=b && !ext;
+                warnings.Add(new(ext?"collision":exit?"zeroExit":"zero",lane.Row,exit?b:a,b,
+                    ext?"关键词命中外派，仍保持蓝色空白。":exit?"非项目排班及离职日自动计 0。":"非项目排班自动计 0。",
+                    "命中「"+string.Join("、",matches)+"」，可在设置中核对。",exit?cells[b].Text:key,key,exit?"警告":"提示"));
+            }
+            if (!ext && !training && projects.Length>0 && (key.Contains("会议") || key.Contains("待命") || key.Contains("学习") || key.Contains("团建") || key.Contains("培训") || key.Contains("内培") || key.Contains("待岗")))
+                warnings.Add(new("maybe",lane.Row,a,b,"疑似非项目，目前按项目计算。","请检查非项目清单。",key,key,"业务预警"));
             int overtime = 0;
             var days = new Day[s.Length + 1];
             for (int d = 0; d <= s.Length; d++)
@@ -134,14 +150,14 @@ internal static partial class Rules
                 bool active = a <= d && d <= b;
                 string color = ext ? Blue : !active || s.Rest[d] ? Gray : White;
                 decimal? value = null;
-                var kind = Classify(cells[d].Text);
+                var kind = cells[d].Type;
                 if (active && s.Rest[d] && kind == Kind.Project) overtime++;
                 if (active && !ext)
                 {
                     if (p.End == d)
                     {
                         value = training ? 0 : Prorate(p.Cutoff, s.ZeroAtSix);
-                        if (value == null) warnings.Add($"GP 第 {lane.Row} 行离职截止时间待补，离职日的产出暂空。应出勤按当天在职计算。");
+                        if (value == null) warnings.Add(new("cutoff",lane.Row,d,d,"离职截止时间待补，离职日产出暂空。","应出勤仍计算当天，请在人员校对中补填。",cells[d].Text,key));
                         color = Red;
                     }
                     else if (kind is Kind.FullLeave or Kind.HalfLeave)
@@ -154,25 +170,45 @@ internal static partial class Rules
                 }
                 days[d] = new(value, color);
             }
-            lines.Add(new(lane.Row, p.Name, project, Fill(p, key), days, overtime));
+            lines.Add(new(lane.Row, p.Name, project, Fill(p, key, training), days, overtime, a, b, training, lane));
         }
         return lines;
     }
-    public static Result Calculate(Schedule s)
+    public static Result Calculate(Schedule s, CancellationToken ct=default)
     {
-        var warnings = new List<string>(s.Notes);
-        var empty = s.Dates.Where(d => !s.Rest[d] && s.People.All(p => p.Lanes.All(l => Classify(l.Days[d].Text) != Kind.Project))).ToArray();
-        if (empty.Length > 0) warnings.Insert(0, $"{s.Month.Month} 月 {string.Join("、", empty)} 日没有项目排班。缺排班处留空，明确请假按规则处理，应出勤仍计工作日。");
+        var warnings = new List<Issue>(s.Notes);
         var groups = new List<Summary>();
+        var names = s.People.GroupBy(p=>p.Name).Where(g=>g.Count()>1).Select(g=>g.Key).ToHashSet();
+        bool[] present = new bool[s.Length+1];
         foreach (var p in s.People)
         {
+            ct.ThrowIfCancellationRequested();
             if (p.Start < 0 || p.Start > s.Length || p.End < 1 || p.End > s.Length || p.Start > p.End)
                 throw new InvalidDataException($"请核对 GP 第 {p.Row} 行的入职日和离职日。");
-            if (!p.Start.HasValue) warnings.Add($"GP 第 {p.Row} 行入职日期未知，应出勤留空，请在人员校对中补填。");
+            if (!p.Start.HasValue) warnings.Add(new("start",p.Row,0,0,"入职日期未知，应出勤留空。","请在人员校对中补填。"));
+            if (names.Contains(p.Name)) warnings.Add(new("namesake",p.Row,0,0,"重名人员按 GP 行分别统计。","跨月请手动核对关联。",Level:"业务预警"));
             var byLane = p.Lanes.Select(l => Split(s, p, l, warnings)).ToList();
-            int regular = s.Dates.Count(d => !s.Rest[d] && d >= (p.Start ?? 1) && d <= (p.End ?? s.Length));
+            int regular = 0;
+            for(int d=Math.Max(p.Start??1,1); d<=(p.End??s.Length); d++)
+            {
+                if(!s.Rest[d]) regular++;
+                if (p.Lanes.Any(l=>l.Days[d].Type==Kind.Project)) present[d]=true;
+            }
             int? attendance = p.Start == null ? null : regular + byLane.Max(items => items.Sum(l => l.Overtime));
             groups.Add(new(p, byLane.SelectMany(x => x).ToList(), attendance));
+        }
+        var empty=s.Dates.Where(d=>!s.Rest[d]&&!present[d]).ToArray();
+        if(empty.Length>0) warnings.Insert(0,new("empty",0,empty[0],empty[^1],$"{s.Month.Month} 月 {string.Join("、",empty)} 日没有项目排班。","已保留明确请假，其他留空。核对日历与排班，整月应出勤仍计工作日。"));
+        foreach(var g in groups.Where(g=>g.Person.Start.HasValue))
+        {
+            var p=g.Person;
+            for(int d=Math.Max(p.Start!.Value,1);d<=(p.End??s.Length);d++)
+            {
+                if(s.Rest[d] || !present[d] || p.End==d || p.Lanes.Any(l=>l.Days[d].Type!=Kind.Empty)) continue;
+                int a=d;
+                while(d+1<(p.End??(s.Length+1)) && !s.Rest[d+1] && present[d+1] && p.Lanes.All(l=>l.Days[d+1].Type==Kind.Empty)) d++;
+                warnings.Add(new("gap",p.Row,a,d,"在职工作日缺排班，产出留空。","请核实 GP 中对应日期。", Project:g.Items.First(l=>l.First<=a&&l.Last>=a).Project.Text));
+            }
         }
         return new(s, groups, warnings);
     }

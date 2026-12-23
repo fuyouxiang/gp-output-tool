@@ -1,328 +1,339 @@
 #if WINDOWS
 using System.Diagnostics;
 namespace GpOutput;
-
-internal sealed class MainWindow : Form
+internal sealed partial class MainWindow : Form
 {
-    static readonly Color Navy = Color.FromArgb(21, 49, 67), Teal = Color.FromArgb(12, 108, 101), Paper = Color.FromArgb(244, 248, 250);
-    static Color Hex(string hex) => ColorTranslator.FromHtml("#" + hex);
-    readonly Button pick = ActionButton("选择 GP 表", true), sample = ActionButton("参考样表…"), clear = ActionButton("移除样表"),
-        save = ActionButton("导出产出表", true), open = ActionButton("打开结果"), edit = ActionButton("人员校对"), holidays = ActionButton("调整工作日");
-    readonly Label caption = LabelFor("选择或拖入 GP 排班表", 13, true), source = LabelFor("支持 .xlsx 文件。A 列为姓名，B 列起为整月日期。"),
-        foot = LabelFor("数据只在本机处理，源文件保持不变。"), notice = LabelFor("选填同月样表，可补充没有排班的人员项目。");
-    readonly TextBox filter = new() { Width = 194, PlaceholderText = "搜索姓名、项目或行号", Margin = new(0, 6, 12, 0) };
-    readonly CheckBox zeroAtSix = new() { AutoSize = true, Margin = new(13, 8, 0, 0), Text = "离职截止 18:00 按 0 计（默认 1）" };
-    readonly TabControl tabs = new() { Dock = DockStyle.Fill, Margin = new(0, 4, 0, 4), Padding = new(18, 6) };
-    readonly TabPage preview = new("人员与项目"), checks = new("核对提示");
-    readonly TextBox messages = new() { Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical, Dock = DockStyle.Fill, BackColor = Color.White, BorderStyle = BorderStyle.None };
-    readonly DataGridView table = new()
+    internal static readonly Color Navy=Hex("17324D"),Teal=Hex("087E74"),Paper=Hex("F2F6F9"),Night=Hex("071828");
+    internal static string Face="Microsoft YaHei UI";
+    static Color Hex(string s)=>ColorTranslator.FromHtml("#"+s);
+    static readonly string[] Pages=["数据总览","数据导入","产出管理","项目大盘","人员分析","预警中心","数据大屏","系统设置"];
+    readonly List<Period> months=[];
+    Analysis analysis=new([]);
+    Report? report;
+    Preferences options=new();
+    CancellationTokenSource? operation;
+    readonly Panel bar=new(){BackColor=Navy},body=new();
+    readonly FlowLayoutPanel filters=new(){WrapContents=false,AutoScroll=true},actions=new(){WrapContents=false,AutoScroll=true};
+    readonly Label title=LabelFor("数据导入",16,true),info=LabelFor(""),foot=LabelFor("仅在本机处理  ·  退出后清空排班数据",9);
+    readonly Button[] nav=Pages.Select((p,i)=>ActionButton($"  {i+1:00}     {p}")).ToArray();
+    readonly Button add=ActionButton("导入 GP",true),save=ActionButton("导出产出表",true),html=ActionButton("导出 HTML"),excel=ActionButton("导出 Excel"),cancel=ActionButton("取消"),open=ActionButton("打开结果"),dates=ActionButton("日期区间");
+    readonly CheckBox exportAll=new(){Text="全部分析",AutoSize=true,Margin=new(0,8,6,0)};
+    readonly ProgressBar progress=new(){Style=ProgressBarStyle.Marquee,Visible=false};
+    readonly ComboBox month=Choice(122),project=Choice(165),person=Choice(180),status=Choice(108),issueType=Choice(170),issueLevel=Choice(116);
+    readonly TextBox search=new(){Width=155,PlaceholderText="姓名 / 项目 / GP 行",Margin=new(3,6,5,0)};
+    readonly DashboardView charts=new();
+    readonly System.Windows.Forms.Timer delay=new(){Interval=220},timer=new(){Interval=7000};
+    readonly DataGridView grid=new(){VirtualMode=true,ReadOnly=true,RowHeadersVisible=false,BackgroundColor=Color.White,BorderStyle=BorderStyle.None,AllowUserToResizeRows=false,AllowUserToAddRows=false,AllowUserToDeleteRows=false,EnableHeadersVisualStyles=false,SelectionMode=DataGridViewSelectionMode.FullRowSelect,MultiSelect=false,CellBorderStyle=DataGridViewCellBorderStyle.SingleHorizontal,GridColor=Hex("E5ECF1"),ColumnHeadersHeight=38,ColumnHeadersHeightSizeMode=DataGridViewColumnHeadersHeightSizeMode.DisableResizing};
+    readonly Panel settings=new(){AutoScroll=true,BackColor=Color.White};
+    readonly CheckBox zeroAtSix=new(){Text="普通项目离职截止 18:00 按 0 计（默认 1）",AutoSize=true};
+    TableData current=new("",[],[]);
+    int[] order=[];
+    int page=1,sortCol=-1,mode;
+    bool descending,binding,busy,full;
+    DateTime? since,until;
+    string? saved;
+    FormWindowState savedState;
+    Rectangle savedBounds;
+    int U(int n)=>(int)Math.Round(n*DeviceDpi/96d);
+    static ComboBox Choice(int width)=>new(){DropDownStyle=ComboBoxStyle.DropDownList,Width=width,Margin=new(0,6,9,0),MaxDropDownItems=18,IntegralHeight=false,DropDownHeight=340};
+    sealed record Item(string Key,string Label){public override string ToString()=>Label;}
+    static string Key(ComboBox box)=>(box.SelectedItem as Item)?.Key??"";
+    static void Choose(ComboBox box,string key){int i=box.Items.Cast<Item>().ToList().FindIndex(x=>x.Key==key);if(box.Items.Count>0)box.SelectedIndex=Math.Max(0,i);}
+    static void Bind(ComboBox box,string any,IEnumerable<Item> items,string? value=null)
     {
-        Dock = DockStyle.Fill,
-        ReadOnly = true,
-        RowHeadersVisible = false,
-        BackgroundColor = Color.White,
-        BorderStyle = BorderStyle.None,
-        AllowUserToResizeRows = false,
-        AllowUserToAddRows = false,
-        AllowUserToDeleteRows = false,
-        EnableHeadersVisualStyles = false,
-        SelectionMode = DataGridViewSelectionMode.FullRowSelect,
-        MultiSelect = false,
-        CellBorderStyle = DataGridViewCellBorderStyle.SingleHorizontal,
-        GridColor = Color.FromArgb(230, 236, 240),
-        AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill,
-        ColumnHeadersHeight = 37,
-        ColumnHeadersHeightSizeMode = DataGridViewColumnHeadersHeightSizeMode.DisableResizing
-    };
-    string? gp, reference, saved;
-    Result? result;
-    bool busy;
-    readonly HashSet<int> corrected = new();
-    static Label LabelFor(string text, float size = 10, bool strong = false) => new()
-    {
-        Text = text,
-        AutoEllipsis = true,
-        Dock = DockStyle.Fill,
-        TextAlign = ContentAlignment.MiddleLeft,
-        ForeColor = Navy,
-        Margin = Padding.Empty,
-        Font = new Font("Microsoft YaHei UI", size, strong ? FontStyle.Bold : FontStyle.Regular)
-    };
-    static Button ActionButton(string text, bool main = false) => new()
-    {
-        Text = text,
-        Height = 36,
-        Width = main ? 132 : 112,
-        Margin = new(0, 1, 8, 1),
-        Cursor = Cursors.Hand,
-        FlatStyle = FlatStyle.Flat,
-        FlatAppearance = { BorderSize = main ? 0 : 1, BorderColor = Color.FromArgb(194, 209, 218) },
-        BackColor = main ? Teal : Color.White,
-        ForeColor = main ? Color.White : Navy,
-        UseVisualStyleBackColor = false
-    };
-    static FlowLayoutPanel Strip(params Control[] controls)
-    {
-        var panel = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = false, Margin = Padding.Empty };
-        panel.Controls.AddRange(controls); return panel;
+        var key=value??Key(box);box.BeginUpdate();box.Items.Clear();box.Items.Add(new Item("",any));box.Items.AddRange(items.Cast<object>().ToArray());Choose(box,key);box.EndUpdate();
     }
-    public MainWindow(string? path = null)
+    Period? Selected=>months.FirstOrDefault(m=>m.Label==Key(month))??months.LastOrDefault();
+    static Label LabelFor(string text,float size=10,bool strong=false)=>new(){Text=text,AutoEllipsis=true,TextAlign=ContentAlignment.MiddleLeft,ForeColor=Navy,Margin=Padding.Empty,Font=new Font(Face,size,strong?FontStyle.Bold:FontStyle.Regular)};
+    static Button ActionButton(string text,bool main=false)=>new(){Text=text,Height=34,Width=112,Margin=new(0,1,8,1),Cursor=Cursors.Hand,FlatStyle=FlatStyle.Flat,FlatAppearance={BorderSize=main?0:1,BorderColor=Hex("CCDAE2")},BackColor=main?Teal:Color.White,ForeColor=main?Color.White:Navy,UseVisualStyleBackColor=false};
+    Button Btn(string text,Action action,int width=110,bool main=false)
     {
-        Text = $"GP 产出助手    v{Application.ProductVersion.Split('+')[0]}";
-        Font = new Font("Microsoft YaHei UI", 10); AutoScaleMode = AutoScaleMode.Dpi; AutoScaleDimensions = new SizeF(96, 96);
-        BackColor = Paper; ForeColor = Navy; StartPosition = FormStartPosition.CenterScreen;
-        ClientSize = new Size(1060, 710); MinimumSize = new Size(920, 605);
-        var root = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, Padding = new Padding(22, 10, 22, 14), RowCount = 9 };
-        root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        foreach (int height in new[] { 50, 45, 30, 33, 42, 0, 30, 44, 24 }) root.RowStyles.Add(new RowStyle(height == 0 ? SizeType.Percent : SizeType.Absolute, height == 0 ? 100 : height));
-        Controls.Add(root);
-        root.Controls.Add(caption, 0, 0); root.Controls.Add(Strip(pick, sample, clear), 0, 1); root.Controls.Add(source, 0, 2);
-        notice.ForeColor = Color.FromArgb(147, 79, 10); root.Controls.Add(notice, 0, 3);
-        root.Controls.Add(Strip(filter, edit, holidays, zeroAtSix), 0, 4);
-        table.ColumnHeadersDefaultCellStyle = new DataGridViewCellStyle { BackColor = Color.FromArgb(226, 236, 242), ForeColor = Navy, Alignment = DataGridViewContentAlignment.MiddleCenter };
-        table.DefaultCellStyle = new DataGridViewCellStyle { Alignment = DataGridViewContentAlignment.MiddleCenter, SelectionBackColor = Hex("D6E9F5"), SelectionForeColor = Navy, ForeColor = Navy };
-        table.RowTemplate.Height = 32;
-        foreach (var (label, width) in new (string, int)[] { ("GP 行", 65), ("姓名", 120), ("项目", 178), ("内部产出", 88), ("应出勤", 80), ("加班", 58), ("入职日", 70), ("离职日", 70), ("截止时间", 94), ("状态", 91) })
-            table.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = label, FillWeight = width, MinimumWidth = 46, SortMode = DataGridViewColumnSortMode.NotSortable });
-        preview.Controls.Add(table); checks.Padding = new Padding(16); checks.BackColor = Color.White; checks.Controls.Add(messages);
-        tabs.TabPages.AddRange([preview, checks]); root.Controls.Add(tabs, 0, 5);
-        root.Controls.Add(LabelFor("双击可校对入离职和试用期。同一人的应出勤只显示在首行。外派加班计入应出勤。", 9), 0, 6);
-        root.Controls.Add(Strip(save, open), 0, 7); root.Controls.Add(foot, 0, 8);
-        pick.Click += async (_, _) => await Choose(false); sample.Click += async (_, _) => await Choose(true);
-        clear.Click += async (_, _) => { if (gp != null) await LoadFiles(gp, null); };
-        filter.TextChanged += (_, _) => FillGrid(); holidays.Click += (_, _) => Calendar(); edit.Click += (_, _) => EditSelected();
-        zeroAtSix.CheckedChanged += (_, _) => { if (!busy && result != null) RefreshResult(result.Input); };
-        table.CellDoubleClick += (_, e) => { if (e.RowIndex >= 0) EditSelected(); };
-        save.Click += async (_, _) => await SaveFile(); open.Click += (_, _) => OpenResult();
-        AllowDrop = true;
-        DragEnter += (_, e) => e.Effect = !busy && e.Data?.GetData(DataFormats.FileDrop) is string[] { Length: 1 } f && f[0].EndsWith(".xlsx", StringComparison.OrdinalIgnoreCase) ? DragDropEffects.Copy : DragDropEffects.None;
-        DragDrop += async (_, e) => { if (!busy && e.Data?.GetData(DataFormats.FileDrop) is string[] { Length: 1 } f) await LoadFiles(f[0], null); };
-        FormClosing += (_, e) => { if (busy) e.Cancel = true; };
-        if (path != null) Shown += async (_, _) => await LoadFiles(path, null);
-        EnableActions(false);
+        var b=ActionButton(text,main);b.Size=new(U(width),U(34));b.Click+=(_,_)=>action();return b;
     }
-    void EnableActions(bool isBusy)
+    static void Error(string text)=>MessageBox.Show(text,"GP 产出助手 · 请核对",MessageBoxButtons.OK,MessageBoxIcon.Warning);
+    bool Confirm(string question)=>MessageBox.Show(this,question,"GP 产出助手",MessageBoxButtons.YesNo,MessageBoxIcon.Question)==DialogResult.Yes;
+    public MainWindow(string[]? files=null,bool test=false)
     {
-        busy = isBusy; UseWaitCursor = isBusy;
-        pick.Enabled = !busy;
-        zeroAtSix.Enabled = sample.Enabled = filter.Enabled = edit.Enabled = holidays.Enabled = save.Enabled = !busy && result != null;
-        open.Enabled = !busy && saved != null; clear.Visible = reference != null; clear.Enabled = !busy;
-    }
-    void Error(string text) => MessageBox.Show(this, text, "GP 产出助手", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-    async Task Choose(bool isSample)
-    {
-        using var dlg = new OpenFileDialog { Filter = "Excel 工作簿 (*.xlsx)|*.xlsx", Title = isSample ? "选择同月产出样表，仅辅助识别无排班项目" : "选择 GP 排班表" };
-        if (dlg.ShowDialog(this) != DialogResult.OK) return;
-        await LoadFiles(isSample ? gp! : dlg.FileName, isSample ? dlg.FileName : null);
-    }
-    async Task LoadFiles(string file, string? samplePath)
-    {
-        EnableActions(true); foot.Text = "正在检查工作表和排班记录…";
-        try
+        SuspendLayout();Text="GP 产出助手   /   v1.1.0";Font=new Font(Face,9.5f);AutoScaleDimensions=new SizeF(96,96);AutoScaleMode=AutoScaleMode.Dpi;
+        MinimumSize=new(1080,710);ClientSize=new(1400,850);BackColor=Paper;StartPosition=FormStartPosition.CenterScreen;AllowDrop=true;KeyPreview=true;
+        var logo=LabelFor("    GP   产出助手",13,true);logo.ForeColor=Color.White;logo.SetBounds(0,18,166,48);bar.Controls.Add(logo);
+        var version=LabelFor("        v1.1.0   /   离线版",8.5f);version.ForeColor=Hex("B7CEDB");version.SetBounds(0,58,166,26);bar.Controls.Add(version);
+        for(int i=0;i<nav.Length;i++)
         {
-            var model = await Task.Run(() => ExcelInput.Read(file, samplePath));
-            if (gp == file && result != null && result.Input.Month == model.Month)
+            int index=i;var b=nav[i];b.FlatAppearance.BorderSize=0;b.FlatAppearance.MouseOverBackColor=Hex("26536C");b.TextAlign=ContentAlignment.MiddleLeft;b.SetBounds(10,108+54*i,146,45);b.Click+=(_,_)=>Page(index);bar.Controls.Add(b);
+        }
+        var local=LabelFor("    F11   全屏    Esc   退出",8.5f);local.ForeColor=Hex("B7CEDB");local.Dock=DockStyle.Bottom;local.Height=58;bar.Controls.Add(local);
+        body.Controls.AddRange([title,add,save,html,excel,exportAll,filters,actions,info,charts,grid,settings]);Controls.AddRange([bar,body,foot,progress,cancel,open]);cancel.Visible=open.Visible=false;
+        filters.Controls.AddRange([month,project,person,status,search,dates,Btn("清空",ResetFilters,70)]);
+        Bind(status,"所有状态",new[]{"在岗","新入职","离职","外派","非项目","产假","试用期"}.Select(x=>new Item(x,x)));
+        foreach(var b in new[]{month,project,person,status,issueLevel,issueType}) b.SelectedIndexChanged+=(_,_)=>{
+            if(binding||busy)return;if(b==month){since=until=null;dates.Text="日期区间";}Render();
+        };
+        search.TextChanged+=(_,_)=>{if(binding)return;delay.Stop();delay.Start();};delay.Tick+=(_,_)=>{delay.Stop();if(!busy)Render();};
+        dates.Click+=(_,_)=>RangeDialog();add.Click+=(_,_)=>Pick();save.Click+=async(_,_)=>await Export("month");html.Click+=async(_,_)=>await Export("html");excel.Click+=async(_,_)=>await Export("xlsx");
+        cancel.Click+=(_,_)=>operation?.Cancel();open.Click+=(_,_)=>{try{if(saved!=null)Process.Start(new ProcessStartInfo(saved){UseShellExecute=true});}catch(Exception ex){Error(ex.Message);}};
+        grid.DefaultCellStyle=new DataGridViewCellStyle{BackColor=Color.White,ForeColor=Navy,SelectionBackColor=Hex("D4F0EA"),SelectionForeColor=Navy,Padding=new Padding(6,0,4,0)};
+        grid.ColumnHeadersDefaultCellStyle=new DataGridViewCellStyle{BackColor=Hex("DDEAF1"),ForeColor=Navy,SelectionBackColor=Hex("DDEAF1"),Padding=new Padding(5,0,2,0),Font=new Font(Face,9,FontStyle.Bold)};
+        grid.AlternatingRowsDefaultCellStyle.BackColor=Hex("F8FBFD");grid.RowTemplate.Height=33;
+        grid.CellValueNeeded+=(_,e)=>{if(e.RowIndex>=0&&e.RowIndex<order.Length&&e.ColumnIndex>=0&&e.ColumnIndex<current.Titles.Length)e.Value=current.Rows[order[e.RowIndex]][e.ColumnIndex];};
+        grid.CellFormatting+=StyleCell;grid.CellDoubleClick+=(_,e)=>{if(e.RowIndex>=0)Drill(order[e.RowIndex]);};grid.ColumnHeaderMouseClick+=(_,e)=>SortColumn(e.ColumnIndex);
+        charts.Navigate=Navigate;charts.Import=Pick;timer.Tick+=(_,_)=>{charts.Slide++;charts.Invalidate();};
+        DragEnter+=(_,e)=>{if(!busy&&e.Data?.GetDataPresent(DataFormats.FileDrop)==true)e.Effect=DragDropEffects.Copy;};DragDrop+=async(_,e)=>{if(!busy&&e.Data?.GetData(DataFormats.FileDrop) is string[] paths)await Import(paths);};
+        KeyDown+=(_,e)=>{if(busy)return;if(e.KeyCode==Keys.F11){ScreenMode(!full);e.Handled=true;}else if(e.KeyCode==Keys.Escape&&full)ScreenMode(false);else if(e.Control&&e.KeyCode==Keys.O)Pick();else if(e.Control&&e.KeyCode==Keys.F)search.Focus();};
+        FormClosing+=(_,e)=>{if(busy){operation?.Cancel();e.Cancel=true;}};FormClosed+=(_,_)=>{timer.Dispose();delay.Dispose();};
+        if(!test)try{options=Preferences.Load(Preferences.FileName);}catch(Exception){foot.Text="设置无法读取，已恢复默认。请核对系统设置。";}
+        BuildSettings();RefreshChoices();Page(1);ResumeLayout();SizeChanged+=(_,_)=>Arrange();Shown+=async(_,_)=>{Arrange();if(files?.Length>0)await Import(files);};
+    }
+    void Arrange()
+    {
+        int pad=U(18),left=full?0:U(166),h=ClientSize.Height;bar.Visible=!full;bar.SetBounds(0,0,left,h);
+        body.SetBounds(left+pad,U(12),ClientSize.Width-left-2*pad,h-U(full?24:62));int w=body.Width;
+        foot.SetBounds(left+pad,h-U(49),w-U(305),U(46));foot.Visible=!full;open.SetBounds(ClientSize.Width-U(132),h-U(42),U(115),U(32));open.Visible=!full&&!busy&&saved!=null;
+        progress.SetBounds(ClientSize.Width-U(317),h-U(35),U(190),U(16));cancel.SetBounds(ClientSize.Width-U(115),h-U(42),U(98),U(32));
+        int right=w;
+        foreach(var b in new Control[]{excel,html,exportAll,save,add})
+        {
+            int wide=U(b==exportAll?100:110);right-=wide;b.Visible=!full;b.SetBounds(right,U(b==exportAll?13:5),wide,U(34));right-=U(9);
+        }
+        title.SetBounds(0,0,Math.Max(0,right),U(45));title.Visible=!full;
+        bool has=months.Count>0,showFilters=!full&&page is not (1 or 7)&&has;filters.Visible=showFilters;
+        filters.SetBounds(0,U(52),w,U(51));int y=full?0:showFilters?U(103):U(55);
+        actions.Visible=page!=0&&page!=7&&(has||page==1);if(full)actions.Visible=false;
+        actions.SetBounds(0,y,w,U(46));if(actions.Visible)y+=U(46);
+        info.SetBounds(0,y,w,U(32));info.Visible=!full&&page!=7;if(info.Visible)y+=U(39);
+        int available=body.Height-y;bool table=has&&page is >=1 and <=5;
+        int height=!has||page is 0 or 6?available:page is 1 or 2?0:Math.Min(U(365),Math.Max(U(92),available-U(182)));
+        charts.Visible=page!=7&&height>0;charts.SetBounds(0,y,w,Math.Max(0,height));
+        if(height>0)y+=height+U(10);grid.Visible=table;grid.SetBounds(0,y,w,Math.Max(0,body.Height-y));
+        settings.Visible=page==7;settings.SetBounds(0,U(60),w,Math.Max(0,body.Height-U(60)));
+    }
+    void RefreshChoices(string? label=null)
+    {
+        binding=true;
+        Bind(month,"全部月份",months.Select(m=>new Item(m.Label,m.Label)),label);
+        Bind(project,"全部项目",analysis.Parts.Select(p=>p.Key).Distinct().Order().Select(s=>new Item(s,s)));
+        Bind(person,"全部人员",analysis.Parts.DistinctBy(p=>p.Id).OrderBy(p=>p.Person.Name).Select(p=>new Item(p.Id,p.Person.Name+"  ·  "+p.Link)));
+        Bind(issueLevel,"全部级别",new[]{"警告","业务预警","提示"}.Select(x=>new Item(x,x)));
+        Bind(issueType,"全部类型",analysis.Issues.GroupBy(i=>i.Code).OrderByDescending(g=>g.Count()).Select(g=>new Item(g.Key,$"{Report.IssueTitle(g.Key)}  ({g.Count()})")));
+        binding=false;
+    }
+    void ResetFilters()
+    {
+        binding=true;foreach(var box in new[]{month,person,project,status,issueLevel,issueType})box.SelectedIndex=0;
+        search.Clear();since=until=null;dates.Text="日期区间";binding=false;Render();
+    }
+    Query Criteria()
+    {
+        Period? selected=Key(month)==""?null:Selected;
+        return new(since??selected?.Month,until??selected?.Date(selected.Input.Length),Key(project),Key(person),Key(status),search.Text.Trim(),page==2);
+    }
+    void Page(int index)
+    {
+        if(busy)return;if(index!=6)timer.Stop();mode=0;page=index;title.Text=Pages[index];charts.Page=page;charts.Slide=0;
+        BackColor=body.BackColor=page==6?Night:Paper;info.ForeColor=foot.ForeColor=exportAll.ForeColor=page==6?Color.White:Navy;
+        for(int i=0;i<nav.Length;i++){nav[i].BackColor=i==page?Teal:Navy;nav[i].ForeColor=i==page?Color.White:Hex("D6E5F2");}
+        foreach(Control old in actions.Controls.Cast<Control>().ToArray()){actions.Controls.Remove(old);if(old!=issueLevel&&old!=issueType)old.Dispose();}
+        void ActionBar(params Control[] items)=>actions.Controls.AddRange(items);
+        switch(index)
+        {
+            case 1:ActionBar(Btn("选择参考样表",()=>Sample(false),130),Btn("移除样表",()=>Sample(true)),Btn("调整工作日",Calendar),Btn("分析截止日",ThroughDialog),Btn("移除月份",Remove),Btn("查看产出",()=>{if(ActiveMonth is Period m){ResetFilters();Choose(month,m.Label);Page(2);}},110,true));break;
+            case 2:ActionBar(Btn("人员校对",EditSelected,110,true),Btn("调整工作日",Calendar),Btn("逐日产出",()=>Mode(0)),Btn("项目时间线",()=>Mode(1)),Btn("查看预警",()=>Page(5)));break;
+            case 3:ActionBar(Btn("项目汇总",()=>Mode(0)),Btn("月度投入",()=>Mode(1)),Btn("项目流动",()=>Mode(2)),Btn("项目时间线",()=>Mode(3)),Btn("日 / 月趋势",NextChart));break;
+            case 4:ActionBar(Btn("人员战斗力",()=>Mode(0)),Btn("个人月度",()=>Mode(1)),Btn("项目时间线",()=>Mode(2)),Btn("日 / 月趋势",NextChart),Btn("人员校对",EditSelected));break;
+            case 5:ActionBar(issueLevel,issueType,Btn("查看详情",DetailDialog),Btn("定位与校对",EditSelected,125,true));break;
+            case 6:var play=Btn(timer.Enabled?"暂停轮播":"开始轮播",()=>{});play.Click+=(_,_)=>{timer.Enabled=!timer.Enabled;play.Text=timer.Enabled?"暂停轮播":"开始轮播";};ActionBar(Btn("全屏   F11",()=>ScreenMode(true),120,true),play,Btn("下一屏",NextChart));break;
+            case 7:Preview();break;
+        }
+        Render();Arrange();
+    }
+    void NextChart(){charts.Slide++;charts.Invalidate();}
+    void Mode(int value){mode=value;Render();}
+    void ScreenMode(bool on)
+    {
+        if(on==full)return;
+        if(on){if(months.Count==0)return;Page(6);savedState=WindowState;savedBounds=Bounds;full=true;WindowState=FormWindowState.Normal;FormBorderStyle=FormBorderStyle.None;Bounds=Screen.FromControl(this).Bounds;}
+        else {full=false;FormBorderStyle=FormBorderStyle.Sizable;Bounds=savedBounds;WindowState=savedState;}
+        Arrange();
+    }
+    void Navigate(int target,string key)
+    {
+        if(busy)return;if(full)ScreenMode(false);binding=true;
+        if(target==-1){Choose(month,"");since=DateTime.ParseExact(key.Length==7?key+"-01":key,"yyyy-MM-dd",null);until=key.Length==7?since.Value.AddMonths(1).AddDays(-1):since;dates.Text=key;target=2;}
+        else if(key!="")Choose(target==3?project:target==4?person:issueLevel,key);
+        binding=false;Page(target);if(target==3&&key!="")Mode(3);if(target==4&&key!="")Mode(1);
+    }
+    void Render()
+    {
+        bool has=months.Count>0;save.Enabled=excel.Enabled=html.Enabled=exportAll.Enabled=has;
+        var r=report=has?analysis.View(page is 1 or 7?new():Criteria()):null;
+        charts.Data=r;charts.Invalidate();
+        if(r==null){info.Text="按月份自动识别，支持多选或拖放。";grid.RowCount=0;return;}
+        if(page==7)return;
+        if(page==5 && (Key(issueLevel)!=""||Key(issueType)!=""))r.RestrictIssues(Key(issueLevel),Key(issueType));
+        info.Text=page switch {
+            0=>r.Scope+"     ·     点击图表查看明细，清空可返回全部数据",
+            1=>"选择下方月份匹配样表或调整日历。重复月份会先询问再替换。",
+            2=>r.Caption+"    ·    双击校对，导出产出表始终为所选月全员",
+            3=>"双击项目查看人员时间线。日均投入按工作日计算，环比取上月相同数量的工作日。",
+            4=>"战斗力仅反映排班贡献与工作负荷，不代表绩效。双击人员查看项目时间线。",
+            5=>$"当前显示 {r.Issues.Length} 条，包含月末空白检查。双击查看原始内容和处理建议。",
+            _=>"按 F11 全屏，Esc 返回。轮播每 7 秒切换一次。"};
+        if(page is 0 or 6)return;
+        TableData table=page switch {
+            1=>new("数据导入",["月份","GP 文件","同月参考样表","人数","工作日","分析截止日","全月产出","应出勤","待定人数","已校对"],months.Select(m=>new object?[]{m.Label,Path.GetFileName(m.Path),Path.GetFileName(m.Sample)??"未添加",m.Input.People.Count,m.Input.Workdays,m.Date(m.Through).ToString("yyyy-MM-dd"),m.Result.Total,m.Result.Attendance,m.Result.Pending,m.Edited.Count}).ToArray()),
+            2=>mode==0?r.Matrix():r.Timeline(),
+            3 when mode==1=>new("项目月度",["月份","项目","内部产出","人数","排班行天","加班行天","工作日产出","环比"],r.ProjectMonths.ToArray()),
+            3 when mode==2=>new("项目流动",["日期","姓名","转出项目","转入项目","GP 行"],r.Transfers.ToArray()),
+            3=>mode==0?r.ProjectTable():r.Timeline(),
+            4 when mode==1=>new("人员月度",["月份","姓名","跨月关联","内部产出","应出勤","排班","加班","请假","非项目","外派","GP 行"],r.PersonMonths.ToArray()),
+            4=>mode==0?r.MemberTable():r.Timeline(),
+            _=>r.IssueTable()};
+        bool same=table.Name==current.Name;grid.SuspendLayout();grid.RowCount=0;current=table;order=Enumerable.Range(0,table.Rows.Length).ToArray();
+        if(!same)
+        {
+            grid.Columns.Clear();sortCol=-1;
+            for(int i=0;i<table.Titles.Length;i++)
             {
-                // A change of reference sheet must keep manual corrections for the same GP.
-                if (reference != samplePath)
+                string name=table.Titles[i];int width=name switch {"影响" or "建议"=>310,"原始内容" or "GP 文件" or "同月参考样表" or "涉及项目"=>210,"跨月关联" or "项目" or "GP 位置" or "末月环比" or "环比"=>164,"姓名" or "日期" or "分析截止日"=>125,_=>i>4&&table.Name=="逐日产出"?61:100};
+                grid.Columns.Add(new DataGridViewTextBoxColumn{HeaderText=name,Width=U(width),Frozen=i==0||table.Name=="逐日产出"&&i==1,SortMode=DataGridViewColumnSortMode.Programmatic});
+            }
+        }
+        if(sortCol>=0)ApplySort();grid.RowCount=order.Length;
+        if(page==1&&order.Length>0){int row=Array.IndexOf(order,months.IndexOf(Selected!));if(row>=0)grid.CurrentCell=grid[0,row];}
+        grid.ResumeLayout();grid.Invalidate();
+        if(table.Rows.Length==0)info.Text="当前条件下没有记录。可清空筛选，或切换其他明细。";
+    }
+    void StyleCell(object? sender,DataGridViewCellFormattingEventArgs e)
+    {
+        if(e.RowIndex<0||e.RowIndex>=order.Length||e.ColumnIndex<0||report==null||e.CellStyle==null)return;
+        int idx=order[e.RowIndex],col=e.ColumnIndex;var style=e.CellStyle;
+        if(current.Name=="逐日产出"||current.Name=="项目时间线")
+        {
+            if(idx>=report.Parts.Count)return;
+            var p=report.Parts[idx];
+            if(col==0)style.BackColor=Hex(p.Line.NameFill);
+            if(col==1){style.BackColor=Hex(p.Line.Project.Fill);style.ForeColor=Hex(p.Line.Project.Ink);}
+            if(current.Name=="逐日产出"&&col>=5)style.BackColor=col-4<=p.Period.Input.Length?Hex(p.Line.Days[col-4].Fill):Hex("F3F6F9");
+        }
+        if(current.Name=="预警中心"&&col==0)style.BackColor=(e.Value as string) switch {"警告"=>Hex("FFE1DE"),"业务预警"=>Hex("FFF1D7"),_=>Hex("E0F3EF")};
+    }
+    void SortColumn(int index){if(index<0)return;descending=sortCol==index&&!descending;sortCol=index;ApplySort();grid.Invalidate();}
+    void ApplySort()
+    {
+        var sorted=order.OrderBy(i=>current.Rows[i][sortCol]);order=(descending?sorted.Reverse():sorted).ToArray();
+        foreach(DataGridViewColumn c in grid.Columns)c.HeaderCell.SortGlyphDirection=c.Index!=sortCol?SortOrder.None:descending?SortOrder.Descending:SortOrder.Ascending;
+    }
+    int CurrentRow=>grid.CurrentCell!=null&&grid.CurrentCell.RowIndex<order.Length?order[grid.CurrentCell.RowIndex]:-1;
+    Period? ActiveMonth=>page==1&&CurrentRow>=0?months[CurrentRow]:Selected;
+    void Drill(int i)
+    {
+        if(report==null)return;
+        switch(current.Name)
+        {
+            case "数据导入":ResetFilters();Choose(month,months[i].Label);Page(2);break;
+            case "项目大盘":Navigate(3,report.Projects[i].Project);break;
+            case "人员战斗力":Navigate(4,report.People[i].Id);Mode(2);break;
+            case "项目月度":var entry=current.Rows[i];Choose(month,(string)entry[0]!);Navigate(3,(string)entry[1]!);break;
+            case "预警中心":DetailDialog();break;
+            case "项目流动":Navigate(-1,(string)current.Rows[i][0]!);break;
+            default:EditSelected();break;
+        }
+    }
+    async Task Work(string text,Func<CancellationToken,Task> action)
+    {
+        if(busy)return;busy=true;bool playing=timer.Enabled;delay.Stop();timer.Stop();body.Enabled=bar.Enabled=false;cancel.Visible=progress.Visible=true;open.Visible=false;foot.Text=text;
+        using var source=new CancellationTokenSource();operation=source;
+        try{await action(source.Token);if(foot.Text==text)foot.Text="操作完成";}
+        catch(OperationCanceledException){foot.Text="已取消，原文件保持不变。";}
+        catch(Exception ex){foot.Text="操作失败，请核对文件格式、日期或写入权限。";Error(ex.Message);}
+        finally{if(playing&&page==6)timer.Start();busy=false;operation=null;body.Enabled=bar.Enabled=true;cancel.Visible=progress.Visible=false;Arrange();}
+    }
+    void Pick()
+    {
+        using var dialog=new OpenFileDialog{Title="按月选择 GP 排班表",Filter="Excel 工作簿|*.xlsx",Multiselect=true};
+        if(dialog.ShowDialog(this)==DialogResult.OK)_=Import(dialog.FileNames);
+    }
+    async Task Import(string[] paths)
+    {
+        if(busy||paths.Length==0)return;bool loaded=false;var accepted=new List<Period>();var failures=new List<string>();
+        await Work("正在导入…",async ct=>{
+            foreach(string path in paths)
+            {
+                ct.ThrowIfCancellationRequested();foot.Text=$"正在分析 {accepted.Count+failures.Count+1} / {paths.Length}    {Path.GetFileName(path)}";
+                try
                 {
-                    Array.Copy(result.Input.Rest, model.Rest, model.Rest.Length);
-                    foreach (var p in model.People)
-                    {
-                        var old = result.Input.People.Find(q => q.Row == p.Row && q.Name == p.Name);
-                        if (old == null || !corrected.Contains(p.Row)) continue;
-                        p.Start = old.Start; p.End = old.End; p.Cutoff = old.Cutoff; p.Probation = old.Probation; p.PriorHire = old.PriorHire;
-                        if (!p.HasProject && old.Fallback.Text.Length > 0) p.Fallback = old.Fallback;
-                    }
+                    if(!path.EndsWith(".xlsx",StringComparison.OrdinalIgnoreCase))throw new InvalidDataException("请选择 .xlsx 排班表。");
+                    bool zero=appliedZero;
+                    var item=await Task.Run(()=>{var s=ExcelInput.Read(path,null,ct);s.Options=options;s.ZeroAtSix=zero;return new Period(Rules.Calculate(s,ct),path);},ct);
+                    if(months.Concat(accepted).Any(m=>m.Month==item.Month)&&!Confirm($"{item.Label} 已存在。用 {Path.GetFileName(path)} 替换该月及其手工校对？"))continue;
+                    accepted.RemoveAll(m=>m.Month==item.Month);accepted.Add(item);
                 }
-                else corrected.Clear();
+                catch(Exception ex) when(ex is not OperationCanceledException){failures.Add(Path.GetFileName(path)+"   "+ex.Message);}
             }
-            else corrected.Clear();
-            gp = file; reference = samplePath; filter.Clear(); RefreshResult(model); tabs.SelectedTab = preview;
-        }
-        catch (Exception ex) { foot.Text = "读取失败。请核对所选文件。"; Error(ex.Message); }
-        finally { EnableActions(false); }
-    }
-    void RefreshResult(Schedule model)
-    {
-        model.ZeroAtSix = zeroAtSix.Checked;
-        result = Rules.Calculate(model); saved = null; open.Enabled = false;
-        source.Text = $"排班表    {Path.GetFileName(gp)}   /   {model.Sheet}        参考样表    {(reference == null ? "未选择" : Path.GetFileName(reference))}";
-        caption.Text = result.Caption;
-        notice.Text = result.Warnings.Count > 0 ? result.Warnings[0] : "可以导出。请核对工作日、入离职和加班情况。";
-        checks.Text = $"核对提示（{result.Warnings.Count}）";
-        messages.Text = result.Warnings.Count == 0 ? "没有待核对的提示。" : string.Join("\r\n\r\n", result.Warnings.Select((t, i) => $"{i + 1}.  {t}"));
-        foot.Text = "导出时请选择新的文件名。修改人员或日历后，需重新导出。";
-        FillGrid();
-    }
-    void FillGrid()
-    {
-        if (result == null) return;
-        table.SuspendLayout(); table.Rows.Clear(); string key = filter.Text.Trim();
-        foreach (var g in result.Groups)
-        {
-            var p = g.Person;
-            if (!p.Name.Contains(key, StringComparison.OrdinalIgnoreCase) && !g.Items.Any(x => x.Project.Text.Contains(key, StringComparison.OrdinalIgnoreCase) || x.Row.ToString() == key)) continue;
-            bool first = true;
-            foreach (var l in g.Items)
+            if(accepted.Count>0)
             {
-                string state = p.End != null ? "离职" : l.External ? "外派" : p.Start != 0 ? "新入职" : Rules.Training(l.Project.Text) ? l.Project.Text : p.Probation ? "试用期" : "在岗";
-                int ix = table.Rows.Add(l.Row, p.Name, l.Project.Text, l.Total.ToString("0.#"), first ? g.Attendance?.ToString() ?? "待确认" : "", l.Overtime,
-                    p.Start == 0 ? "" : p.Start?.ToString() ?? "待确认", p.End?.ToString() ?? "", p.Cutoff, state);
-                var row = table.Rows[ix]; row.Tag = p; row.Cells[2].Style.BackColor = Hex(l.Project.Fill);
-                row.Cells[9].Style.BackColor = Hex(l.NameFill == Rules.Red ? "FFD9D7" : l.NameFill);
-                if (g.Attendance == null) row.Cells[4].Style.BackColor = Hex("FFE8B9"); first = false;
+                var next=months.Where(m=>accepted.All(n=>n.Month!=m.Month)).Concat(accepted).ToArray();
+                var model=await Task.Run(()=>new Analysis(next),ct);ct.ThrowIfCancellationRequested();
+                Adopt(model,next.Length==1?next[0].Label:"");loaded=true;
             }
-        }
-        table.ResumeLayout();
+            foot.Text=$"已导入 {accepted.Count} 个月    {failures.Count} 个文件出错";
+        });
+        if(failures.Count>0)Error("以下文件未导入，其他月份可以继续使用。\n"+string.Join("\n",failures));
+        if(loaded){ResetFilters();if(months.Count==1)Choose(month,months[0].Label);Page(0);}
     }
-    Form Dialog(string title, int height) => new()
+    void Adopt(Analysis model,string? label=null)
     {
-        Text = title,
-        StartPosition = FormStartPosition.CenterParent,
-        FormBorderStyle = FormBorderStyle.FixedDialog,
-        Font = Font,
-        AutoScaleMode = AutoScaleMode.Dpi,
-        AutoScaleDimensions = new SizeF(96, 96),
-        ClientSize = new Size(538, height),
-        BackColor = Paper,
-        MinimizeBox = false,
-        MaximizeBox = false,
-        ShowInTaskbar = false
-    };
-    static Button Confirm(Form dlg, int y)
-    {
-        var ok = ActionButton("应用调整", true); var cancel = ActionButton("取消");
-        ok.Location = new Point(380, y); cancel.Location = new Point(255, y); cancel.DialogResult = DialogResult.Cancel;
-        dlg.Controls.AddRange([ok, cancel]); dlg.AcceptButton = ok; dlg.CancelButton = cancel; return ok;
+        analysis=model;months.Clear();months.AddRange(model.Months);RefreshChoices(label);saved=null;Render();Arrange();
     }
-    void Calendar()
+    void Remove()
     {
-        if (busy || result == null) return;
-        var s = result.Input;
-        using var dlg = Dialog($"{s.Month:yyyy年M月} 工作日", 414);
-        var hint = LabelFor("勾选休息日。休息日有项目时，按加班计算。", 10, true);
-        hint.Dock = DockStyle.None; hint.SetBounds(20, 12, 494, 34); dlg.Controls.Add(hint);
-        string[] week = ["一", "二", "三", "四", "五", "六", "日"];
-        var toggles = new CheckBox[s.Length + 1];
-        for (int i = 0; i < 7; i++) { var t = LabelFor("周" + week[i]); t.Dock = DockStyle.None; t.SetBounds(33 + 69 * i, 54, 65, 26); dlg.Controls.Add(t); }
-        foreach (int d in s.Dates)
-        {
-            int k = ((int)s.Month.DayOfWeek + 6) % 7 + d - 1;
-            var c = new CheckBox
-            {
-                Appearance = Appearance.Button,
-                Text = d.ToString(),
-                TextAlign = ContentAlignment.MiddleCenter,
-                FlatStyle = FlatStyle.Flat,
-                FlatAppearance = { CheckedBackColor = Hex("FFDDBA"), BorderColor = Hex("CBD9DF") },
-                BackColor = Color.White,
-                Checked = s.Rest[d]
-            };
-            c.SetBounds(26 + 69 * (k % 7), 87 + 43 * (k / 7), 59, 36); dlg.Controls.Add(c); toggles[d] = c;
-        }
-        Confirm(dlg, 360).Click += (_, _) => { foreach (int d in s.Dates) s.Rest[d] = toggles[d].Checked; dlg.DialogResult = DialogResult.OK; };
-        if (dlg.ShowDialog(this) == DialogResult.OK) RefreshResult(s);
+        if(ActiveMonth is not Period m||!Confirm($"移除 {m.Label} 的内存数据与校对？原文件会保留。"))return;
+        Adopt(new Analysis(months.Where(x=>x!=m)),"");ResetFilters();
     }
-    void EditSelected()
+    async void Sample(bool remove)
     {
-        if (busy || result == null) return;
-        if (table.CurrentRow?.Tag is not Employee p) { Error("请先选中人员。"); return; }
-        using var dlg = Dialog($"GP 第 {p.Row} 行   {p.Name}", 434);
-        int n = result.Input.Length;
-        void Field(string label, Control control, int y)
-        {
-            var t = LabelFor(label); t.Dock = DockStyle.None; t.SetBounds(25, y, 150, 30); control.SetBounds(180, y, 328, 30); dlg.Controls.AddRange([t, control]);
-        }
-        ComboBox DayChoice(string initial)
-        {
-            var box = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList };
-            box.Items.Add(initial);
-            foreach (int d in result.Input.Dates) box.Items.Add($"{d} 日");
-            return box;
-        }
-        var start = DayChoice("本月之前已入职"); start.Items.Add("本月入职，日期未知"); start.SelectedIndex = p.Start ?? n + 1;
-        var end = DayChoice("本月未离职"); end.SelectedIndex = p.End ?? 0;
-        var cutoff = new TextBox { Text = p.Cutoff, PlaceholderText = "例 12:00 或 18:00", Enabled = p.End != null };
-        end.SelectedIndexChanged += (_, _) => cutoff.Enabled = end.SelectedIndex > 0;
-        var trial = new CheckBox { Text = "入职未满三个月", Checked = p.Probation };
-        var project = new TextBox { Text = p.Fallback.Text, Enabled = !p.HasProject, PlaceholderText = p.HasProject ? "已有项目，以 GP 为准" : "只在无项目排班时补填" };
-        var prior = new TextBox { Text = p.PriorHire?.ToString("yyyy-MM-dd") ?? "", PlaceholderText = "可选，按月初判断，如 2026-10-12" };
-        var month = result.Input.Month;
-        DateTime? History()
-        {
-            if (!prior.Enabled || !DateTime.TryParseExact(prior.Text.Trim(), ["yyyy-M-d", "yyyy/M/d"],
-                System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out var date)) return null;
-            return date < month ? date : null;
-        }
-        void UpdateTrial()
-        {
-            prior.Enabled = start.SelectedIndex == 0;
-            trial.Enabled = prior.Enabled && prior.Text.Trim() == "";
-            trial.Checked = !prior.Enabled || (History() is DateTime hire ? Rules.InTrial(hire, month) : p.Probation);
-        }
-        prior.TextChanged += (_, _) => UpdateTrial();
-        start.SelectedIndexChanged += (_, _) => UpdateTrial();
-        UpdateTrial();
-        Field("入职日", start, 20); Field("离职日", end, 70); Field("薪资截止", cutoff, 120); Field("历史入职日期", prior, 170); Field("试用期", trial, 218); Field("缺排班项目", project, 268);
-        var note = LabelFor("校对只对本次导出生效。需要修改每日排班时，请更新 GP 后重新载入。", 9); note.Dock = DockStyle.None; note.SetBounds(24, 309, 489, 50); dlg.Controls.Add(note);
-        Confirm(dlg, 374).Click += (_, _) =>
-        {
-            int? a = start.SelectedIndex > n ? null : start.SelectedIndex, b = end.SelectedIndex == 0 ? null : end.SelectedIndex;
-            string time = b == null ? "" : Rules.ParseTime(cutoff.Text);
-            if (a > b || b != null && cutoff.Text.Trim() != "" && time == "") { MessageBox.Show(dlg, "请检查入离职日期和截止时间。"); return; }
-            if (prior.Enabled && prior.Text.Trim() != "" && History() == null) { MessageBox.Show(dlg, "历史入职日期须早于本月，格式为年-月-日。"); return; }
-            corrected.Add(p.Row);
-            p.Start = a; p.End = b; p.Cutoff = time; p.Probation = trial.Checked; p.PriorHire = History();
-            string key = project.Text.Trim();
-            if (!p.HasProject && p.Fallback.Text != key)
-                p.Fallback = result.Lines.FirstOrDefault(l => l.Project.Text == key)?.Project ?? new Entry(key);
-            dlg.DialogResult = DialogResult.OK;
-        };
-        if (dlg.ShowDialog(this) == DialogResult.OK)
-        {
-            RefreshResult(result.Input);
-            foreach (DataGridViewRow r in table.Rows) if (ReferenceEquals(r.Tag, p)) { table.CurrentCell = r.Cells[1]; break; }
-        }
+        if(ActiveMonth is not Period m){Error("请先导入 GP。");return;}
+        string? sample=null;
+        if(!remove){using var dialog=new OpenFileDialog{Title=$"选择 {m.Label} 参考样表",Filter="Excel 工作簿|*.xlsx"};if(dialog.ShowDialog(this)!=DialogResult.OK)return;sample=dialog.FileName;}
+        await Work("正在匹配同月样表…",async ct=>{
+            var result=await Task.Run(()=>{
+                var input=ExcelInput.Read(m.Path,sample,ct);
+                if(input.Month!=m.Month||!input.People.Select(p=>(p.Row,p.Name)).SequenceEqual(m.Input.People.Select(p=>(p.Row,p.Name))))throw new InvalidDataException("GP 人员或月份已改变，请重新导入。");
+                input.Rest.AsSpan().Clear();m.Input.Rest.CopyTo(input.Rest,0);input.Options=options;input.ZeroAtSix=m.Input.ZeroAtSix;
+                for(int i=0;i<input.People.Count;i++)if(m.Edited.Contains(input.People[i].Row))input.People[i]=m.Input.People[i];
+                return Rules.Calculate(input,ct);
+            },ct);
+            ct.ThrowIfCancellationRequested();m.Sample=sample;m.Update(result);Adopt(new Analysis(months),m.Label);
+        });
     }
-    async Task SaveFile()
+    bool ExportPrompt(string scope,int alerts,string kind)
     {
-        if (result == null || gp == null) return;
-        using var dlg = new SaveFileDialog
+        using var dlg=Dialog("导出确认",294);
+        var header=LabelFor($"导出 {kind}",14,true);header.SetBounds(22,15,496,40);
+        var text=LabelFor(scope.Replace("\n","\r\n"));text.SetBounds(22,67,496,85);
+        var note=LabelFor($"{alerts} 项需核对。文件含实名数据，请妥善保管。",10,true);note.ForeColor=Hex("9E5020");note.SetBounds(22,161,496,36);
+        dlg.Controls.AddRange([header,text,note]);var ok=Confirm(dlg,232);ok.Text="选择保存位置";ok.DialogResult=DialogResult.OK;
+        return Present(dlg,"export");
+    }
+    async Task Export(string type)
+    {
+        if(busy||report==null)return;bool monthly=type=="month";var target=ActiveMonth;if(target==null)return;
+        if(monthly&&months.Count>1&&Key(month)==""&&page!=1)
         {
-            Title = "导出产出表",
-            Filter = "Excel 工作簿 (*.xlsx)|*.xlsx",
-            OverwritePrompt = true,
-            InitialDirectory = Path.GetDirectoryName(gp),
-            FileName = $"产出_{result.Input.Month:yyyy-MM}.xlsx"
-        };
-        if (dlg.ShowDialog(this) != DialogResult.OK) return;
-        if (new[] { gp, reference }.Any(p => p != null && Path.GetFullPath(p).Equals(Path.GetFullPath(dlg.FileName), StringComparison.OrdinalIgnoreCase))) { Error("不能覆盖 GP 或参考样表。请选择新文件名。"); return; }
-        EnableActions(true); foot.Text = "正在生成并验证 Excel 文件…";
-        try { string dest = dlg.FileName; await Task.Run(() => ExcelOutput.Save(result, dest, true)); saved = dest; foot.Text = $"已保存    {dest}"; }
-        catch (Exception ex) { foot.Text = "保存失败。请确保目标文件未被占用。"; Error(ex.Message); }
-        finally { EnableActions(false); }
-    }
-    void OpenResult()
-    {
-        if (saved == null) return;
-        try { Process.Start(new ProcessStartInfo(saved) { UseShellExecute = true }); }
-        catch (Exception ex) { Error("文件已保存。请在 Excel 或 WPS 中打开。\n" + ex.Message); }
-    }
-    internal static void SmokeTest(string file, string sampleFile, int count)
-    {
-        using var form = new MainWindow(); form.Show(); Application.DoEvents();
-        form.gp = file; form.reference = sampleFile; form.RefreshResult(ExcelInput.Read(file, sampleFile)); form.EnableActions(false);
-        if (form.table.Rows.Count != count || !form.save.Enabled || !form.save.Visible || form.save.Bottom > form.save.Parent!.ClientSize.Height) throw new Exception("Window preview or export button failed.");
-        decimal initial = form.result!.Total;
-        form.zeroAtSix.Checked = true;
-        if (form.result.Total != initial - 1) throw new Exception("Departure option failed.");
-        form.zeroAtSix.Checked = false;
-        form.filter.Text = "示例甲"; Application.DoEvents();
-        if (form.table.Rows.Count != 1) throw new Exception("Window filter failed.");
-        form.filter.Clear(); form.tabs.SelectedTab = form.checks; Application.DoEvents();
-        if (form.messages.TextLength == 0) throw new Exception("Window review failed.");
-        form.Close();
+            using var choose=Dialog("选择要导出的月份",150);var combo=Choice(470);combo.SetBounds(25,24,470,35);Bind(combo,"请选月份",months.Select(m=>new Item(m.Label,m.Label)),target.Label);choose.Controls.Add(combo);
+            var done=Confirm(choose,85);done.Text="导出本月";done.DialogResult=DialogResult.OK;
+            if(choose.ShowDialog(this)!=DialogResult.OK||Key(combo)=="")return;target=months.Single(m=>m.Label==Key(combo));
+        }
+        var snapshot=exportAll.Checked?analysis.View(new()):report;
+        int alerts=monthly?analysis.Issues.Count(i=>i.Month==target.Month&&i.Level!="提示"):snapshot.Alerts;
+        string scope=monthly?$"{target.Label} 全月全员产出":snapshot.Scope+"\n"+snapshot.Caption;
+        if(!ExportPrompt(scope,alerts,monthly?"产出表":type.ToUpperInvariant()))return;
+        bool pageHtml=type=="html";
+        using var dlg=new SaveFileDialog{Title=monthly?"导出产出表":"导出分析报告",Filter=pageHtml?"离线网页|*.html":"Excel 工作簿|*.xlsx",OverwritePrompt=true,FileName=monthly?$"产出_{target.Label}.xlsx":$"产出分析_{DateTime.Now:yyyyMMdd_HHmm}.{type}"};
+        if(dlg.ShowDialog(this)!=DialogResult.OK)return;
+        string dest=dlg.FileName;
+        if(months.SelectMany(m=>new[]{m.Path,m.Sample}).Any(p=>p!=null&&Path.GetFullPath(p).Equals(Path.GetFullPath(dest),StringComparison.OrdinalIgnoreCase))){Error("不能覆盖 GP 或样表。");return;}
+        await Work("正在生成并校验文件…",async ct=>{await Task.Run(()=>{if(monthly)ExcelOutput.Save(target.Result,dest,true,ct);else Reports.Save(snapshot,dest,true,ct);},ct);saved=dest;foot.Text="已保存   "+dest;});
     }
 }
 #endif

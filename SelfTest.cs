@@ -109,6 +109,7 @@ internal static class SelfTest
                 Expect(doc.WorkbookPart!.WorksheetParts.Single().Worksheet!.Descendants<CellFormula>().First().Text == "SUM(C2:AE2)", "Leap-year formula boundaries");
             bool rejected = false; try { ExcelInput.Read(feb, sample); } catch (InvalidDataException) { rejected = true; }
             Expect(rejected, "Reference month mismatch rejected");
+            FeatureTests.Run(tmp, input, sample, Expect);
 #if WINDOWS
             MainWindow.SmokeTest(input, sample, result.Lines.Count());
             Expect(true, "Windows GUI startup, populated preview, filter, warnings and export control");

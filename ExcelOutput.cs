@@ -95,7 +95,7 @@ internal static class ExcelOutput
             new CalculationProperties { CalculationId = 191029, CalculationMode = CalculateModeValues.Auto, FullCalculationOnLoad = true });
     }
     private static double Width(string s) => s.Sum(c => c > 255 ? 2.2 : 1.25) + 4;
-    public static void Save(Result result, string path, bool replace = false)
+    public static void Save(Result result, string path, bool replace = false, CancellationToken ct=default)
     {
         if (!path.EndsWith(".xlsx", StringComparison.OrdinalIgnoreCase)) throw new InvalidDataException("输出文件名须以 .xlsx 结尾。");
         int n = result.Input.Length, total = n + 3, attendance = n + 4;
@@ -116,6 +116,7 @@ internal static class ExcelOutput
         int row = 2;
         foreach (var group in result.Groups)
         {
+            ct.ThrowIfCancellationRequested();
             int first = row;
             foreach (var line in group.Items)
             {
@@ -150,6 +151,7 @@ internal static class ExcelOutput
                 var problem = new OpenXmlValidator().Validate(check).FirstOrDefault();
                 if (problem != null) throw new InvalidDataException($"Excel 文件校验失败。{problem.Path?.XPath} {problem.Description}");
             }
+            ct.ThrowIfCancellationRequested();
             File.Move(temp, path, replace);
         }
         finally { if (File.Exists(temp)) File.Delete(temp); }

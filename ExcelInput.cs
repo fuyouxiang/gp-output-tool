@@ -94,7 +94,7 @@ internal static class ExcelInput
         return result;
     }
     private sealed record Grid(string Sheet, DateTime Month, Entry[] Header, Dictionary<int, Entry[]> Rows, Dictionary<int, int> Spans);
-    private static Grid Load(string file, int start, DateTime? month = null)
+    private static Grid Load(string file, int start, CancellationToken ct, DateTime? month = null)
     {
         using var input = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
         using var doc = SpreadsheetDocument.Open(input, false, new OpenSettings { MaxCharactersInPart = 64_000_000 });
@@ -105,38 +105,45 @@ internal static class ExcelInput
         foreach (var sheet in book.Workbook?.Sheets?.Elements<Sheet>() ?? [])
         {
             if (book.GetPartById(sheet.Id!.Value!) is not WorksheetPart part) continue;
-            if (part.Worksheet is not Worksheet sheetData) continue;
-            var data = sheetData.GetFirstChild<SheetData>();
-            if (data == null) continue;
-            var rows = data.Elements<Row>().ToArray();
-            for (int r = 0; r < Math.Min(rows.Length, 10); r++)
+            // Keep a single row in the SDK DOM. Excel writes the merge list after sheetData.
+            using var reader = DocumentFormat.OpenXml.OpenXmlReader.Create(part);
+            var spans = new Dictionary<int,int>(); var mapped = new Dictionary<int,Entry[]>();
+            int rowNumber=0,n=0; bool ended=false; Entry[]? header=null; DateTime monthStart=default;
+            while(reader.Read())
             {
-                var header = GetRow(rows[r], start + 30, palette, strings);
-                if (Date(header[start].Text, mac) is not DateTime date || date.Day != 1 || month != null && date != month) continue;
-                int n = DateTime.DaysInMonth(date.Year, date.Month);
-                if (Enumerable.Range(0, n).Any(j => Date(header[start + j].Text, mac) != date.AddDays(j))) continue;
-                var spans = new Dictionary<int, int>();
-                foreach (var m in sheetData.Descendants<MergeCell>())
+                ct.ThrowIfCancellationRequested();
+                if(!reader.IsStartElement) continue;
+                if(reader.ElementType==typeof(MergeCell))
                 {
-                    var match = Regex.Match(m.Reference?.Value ?? "", @"^A(\d+):A(\d+)$");
-                    if (match.Success) spans[int.Parse(match.Groups[1].Value)] = int.Parse(match.Groups[2].Value);
+                    var m=(MergeCell)reader.LoadCurrentElement()!;
+                    var match=Regex.Match(m.Reference?.Value??"", @"^A(\d+):A(\d+)$");
+                    if(match.Success) spans[int.Parse(match.Groups[1].Value)] = Math.Min(1048576,int.Parse(match.Groups[2].Value));
+                    continue;
                 }
-                var mapped = new Dictionary<int, Entry[]>();
-                for (int j = r + 1; j < rows.Length; j++)
+                if(reader.ElementType!=typeof(Row) || ended) continue;
+                rowNumber++;
+                if(header==null && rowNumber>10) break;
+                var row=(Row)reader.LoadCurrentElement()!;
+                if(header==null)
                 {
-                    int ix = (int)(rows[j].RowIndex?.Value ?? (uint)(j + 1));
-                    var values = GetRow(rows[j], start == 2 ? n + 1 : 2, palette, strings);
-                    if (History(values[1].Text)) break;
-                    if (values.Any(c => c.Text.Length != 0)) mapped[ix] = values;
+                    var h=GetRow(row,start+30,palette,strings);
+                    if(Date(h[start].Text,mac) is not DateTime date || date.Day!=1 || month!=null && date!=month) continue;
+                    n=DateTime.DaysInMonth(date.Year,date.Month);
+                    if(Enumerable.Range(0,n).Any(j=>Date(h[start+j].Text,mac)!=date.AddDays(j))) continue;
+                    header=h; monthStart=date; continue;
                 }
-                return new(sheet.Name!.Value!, date, header, mapped, spans);
+                int ix=(int)(row.RowIndex?.Value??(uint)rowNumber);
+                var values=GetRow(row,start==2?n+1:2,palette,strings);
+                if(History(values[1].Text)) { ended=true; continue; }
+                if(values.Any(c=>c.Text.Length!=0)) mapped[ix]=values;
             }
+            if(header!=null) return new(sheet.Name!.Value!,monthStart,header,mapped,spans);
         }
         throw new InvalidDataException(start == 2 ? "找不到整月日期。请用 A 列姓名、B 列起按天连续排列的 GP 表，日期需包含年份。" : "参考表与 GP 月份不一致或格式错误，日期应从 C 列开始。");
     }
-    public static Schedule Read(string file, string? reference = null)
+    public static Schedule Read(string file, string? reference = null, CancellationToken ct=default)
     {
-        var grid = Load(file, 2);
+        var grid = Load(file, 2, ct);
         int n = DateTime.DaysInMonth(grid.Month.Year, grid.Month.Month);
         bool[] rest = new bool[n + 1];
         bool Weekend(int d) => grid.Month.AddDays(d - 1).DayOfWeek is DayOfWeek.Saturday or DayOfWeek.Sunday;
@@ -145,15 +152,15 @@ internal static class ExcelInput
         var shaded = dates.Where(d => grid.Header[d + 1].Fill != common).ToArray();
         bool marked = shaded.Count(Weekend) >= dates.Count(Weekend) / 2;
         foreach (int d in dates) rest[d] = marked ? shaded.Contains(d) : Weekend(d);
-        var notes = new List<string>();
-        if (!marked) notes.Add("未能从表头底色识别休息日，先按周六、周日计算。请检查调休安排。");
+        var notes = new List<Issue>();
+        if (!marked) notes.Add(Issue.Note("calendar",0,"未能从表头识别休息日底色，暂按周六、周日计算。请核对调休。"));
         var people = new List<Employee>();
         int skipThrough = 0;
         foreach (var (row, cells) in grid.Rows)
         {
             if (row <= skipThrough) continue;
             var name = cells[1];
-            if (name.Text.Length == 0) { notes.Add($"GP 第 {row} 行缺少姓名，已跳过。"); continue; }
+            if (name.Text.Length == 0) { notes.Add(new("noName",row,0,0,"缺少姓名，已跳过。","核对 GP 姓名列。")); continue; }
             int end = grid.Spans.GetValueOrDefault(row, row);
             skipThrough = end;
             var lanes = new List<Lane>();
@@ -162,8 +169,8 @@ internal static class ExcelInput
                 if (!grid.Rows.TryGetValue(sourceRow, out var sourceCells)) continue;
                 Entry[] days = sourceCells[1..]; days[0] = new();
                 if (sourceRow == row || days.Any(c => c.Text != "")) lanes.Add(new(sourceRow, days));
-                foreach (int day in dates.Where(d => Rules.Classify(days[d].Text) == Kind.Note && !days[d].Text.StartsWith("薪资")))
-                    notes.Add($"GP 第 {sourceRow} 行 {day} 日的「{days[day].Text}」按备注处理。");
+                foreach (int day in dates.Where(d => days[d].Type == Kind.Note && !days[d].Text.StartsWith("薪资")))
+                    notes.Add(Issue.Note("note",sourceRow,"按备注处理，不计产出。",day,days[day].Text));
             }
             var p = new Employee(row, name.Text, lanes);
             Rules.Infer(p, name, notes);
@@ -172,15 +179,16 @@ internal static class ExcelInput
         if (people.Count == 0) throw new InvalidDataException("GP 没有有效人员行。");
         if (!string.IsNullOrEmpty(reference))
         {
-            var sample = Load(reference, 3, grid.Month);
+            var sample = Load(reference, 3, ct, grid.Month);
+            var counts=people.CountBy(p=>p.Name).ToDictionary();
             var known = sample.Rows.Values.Where(v => v[2].Text != "").ToLookup(v => v[1].Text);
             foreach (var p in people.Where(p => !p.HasProject && p.Fallback.Text == ""))
             {
                 var matches = known[p.Name].ToArray();
-                if (matches.Length != 1 || people.Count(q => q.Name == p.Name) != 1) continue;
+                if (matches.Length != 1 || counts[p.Name] != 1) continue;
                 p.Fallback = matches[0][2];
                 if (matches[0][1].Fill == Rules.Green && !p.Lanes.Any(l => l.Days.Any(c => c.Text != ""))) p.Start = null;
-                notes.Add($"GP 第 {p.Row} 行无项目，已参考同月样表的「{p.Fallback.Text}」，未复制任何工时或合计。");
+                notes.Add(Issue.Note("sample",p.Row,$"无项目，参考同月样表的「{p.Fallback.Text}」，未复制工时或合计。"));
             }
         }
         return new(grid.Month, grid.Sheet, rest, people, notes);
