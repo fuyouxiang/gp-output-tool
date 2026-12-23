@@ -59,10 +59,24 @@ font.save(os.environ['GP_DEMO_FONT'])
         $fontData = [Convert]::ToBase64String([IO.File]::ReadAllBytes($env:GP_DEMO_FONT))
         $css = "<style>@font-face{font-family:DemoSC;src:url(data:font/ttf;base64,$fontData)}body,button,input{font-family:DemoSC!important}</style>"
         $markup.Replace("default-src 'none';", "default-src 'none'; font-src data:;").Replace('</head>',"$css</head>") | Set-Content out/Preview.html -Encoding utf8
-        $chrome = Join-Path $env:ProgramFiles 'Google/Chrome/Application/chrome.exe'
-        $preview = ([Uri](Resolve-Path out/Preview.html).Path).AbsoluteUri
-        $browserTest = Start-Process -FilePath $chrome -WorkingDirectory $target -ArgumentList @('--headless','--disable-gpu','--disable-background-networking','--no-first-run','--user-data-dir=demo-profile','--window-size=1440,1050','--virtual-time-budget=3000','--screenshot=pictures/html.png',$preview) -PassThru -Wait
-        if (!(Test-Path 'out/pictures/html.png')) { throw 'HTML capture failed' }
+        $capture = Join-Path $target 'pictures/html.png'
+        $preview = [Uri]::new((Join-Path $target 'Preview.html')).AbsoluteUri
+        $browsers = @(
+            (Join-Path $env:ProgramFiles 'Google/Chrome/Application/chrome.exe'),
+            (Join-Path ${env:ProgramFiles(x86)} 'Microsoft/Edge/Application/msedge.exe')
+        )
+        foreach ($browser in $browsers) {
+            if (!(Test-Path $browser)) { continue }
+            $profile = Join-Path $target ('profile-' + [guid]::NewGuid().ToString('N'))
+            $arguments = @('--headless=new','--disable-gpu','--disable-background-networking','--no-first-run','--no-default-browser-check',
+                "--user-data-dir=`"$profile`"",'--window-size=1440,1050','--virtual-time-budget=4500',"--screenshot=`"$capture`"",$preview)
+            $log = Join-Path $target 'browser-errors.txt'
+            $browserTest = Start-Process -FilePath $browser -WorkingDirectory $target -ArgumentList $arguments -PassThru -Wait -RedirectStandardError $log
+            if (Test-Path $capture) { break }
+            Write-Warning "Preview capture failed in $browser with exit code $($browserTest.ExitCode)"
+            Get-Content $log -Tail 8 | ForEach-Object { $_.Substring(0,[Math]::Min(300,$_.Length)) }
+        }
+        if (!(Test-Path $capture)) { throw 'HTML capture failed' }
         Get-ChildItem out/pictures/*.png | Select-Object Name, Length
     }
 }
