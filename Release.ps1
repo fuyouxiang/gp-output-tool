@@ -10,7 +10,7 @@ if ((Get-Content out/SHA256SUMS.txt -Raw).Trim() -ne "$hash  GPOutput.exe") { th
 if (!(Select-String -Path out/SelfTest.txt -Pattern 'PASS  Windows GUI startup' -Quiet)) { throw 'No GUI test result' }
 $names = 'start','overview','import','calendar','through','output','editor','range','projects','months','flow','people','overtime','member','timeline','alerts','detail','business','screen','wall','settings','export','html'
 $guide = "docs/$tag"
-if (!(Test-Path "$guide/overview.png")) {
+if (!(Test-Path "$guide/overview.png") -or !(Select-String -Path README.md -SimpleMatch "$guide/overview.png" -Quiet)) {
     New-Item -ItemType Directory -Force -Path $guide | Out-Null
     foreach ($key in $names) {
         $file = Get-Item "out/pictures/$key.png"
@@ -19,6 +19,8 @@ if (!(Test-Path "$guide/overview.png")) {
         git add --force -- "$guide/$key.png"
         if ($LASTEXITCODE -ne 0) { throw "Cannot stage $key" }
     }
+    git diff --cached --quiet -- $guide
+    if ($LASTEXITCODE -eq 0) { Write-Host 'Screenshots unchanged. Check the guide before publishing.'; exit 0 }
     git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -m "docs: capture $tag on Windows with synthetic data" -- $guide
     if ($LASTEXITCODE -ne 0) { throw 'Cannot create screenshot commit' }
     git -c credential.helper= -c 'credential.helper=!gh auth git-credential' push origin HEAD:refs/heads/main
@@ -27,7 +29,7 @@ if (!(Test-Path "$guide/overview.png")) {
     exit 0
 }
 foreach ($key in $names) { if (!(Test-Path "$guide/$key.png")) { throw "Missing screenshot $key" } }
-if (!(Select-String -Path README.md -SimpleMatch "$guide/overview.png" -Quiet)) { throw 'Update the illustrated manual before publishing' }
+if (!(Test-Path excel.png) -or !(Test-Path RULES.md)) { throw 'Update the illustrated manual before publishing' }
 $notes = @"
 ## GP 产出助手 $tag
 

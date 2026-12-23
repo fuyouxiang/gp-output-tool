@@ -10,7 +10,8 @@ internal sealed class Report
     public readonly Member[] People;
     public readonly ProjectStat[] Projects;
     public readonly Trend[] Daily, Monthly;
-    public readonly string Scope, Caption, Method;
+    public readonly string Scope, Method;
+    public string Caption=>$"{People.Length} 人    {Projects.Length} 个项目    内部产出 {Total:0.#}    应出勤 {Attendance}    待定 {Pending} 人月    需核对 {Alerts} 项";
     public readonly decimal Total, Leave;
     public readonly int Attendance, Pending, Extra, Working;
     public readonly Query Filter;
@@ -150,7 +151,6 @@ internal sealed class Report
         Monthly=Daily.GroupBy(t=>t.Date[..7]).Select(g=>new Trend(g.Key,g.Sum(t=>t.Total),g.Sum(t=>t.Assigned),g.Sum(t=>t.Extra),g.Sum(t=>t.Training),g.Sum(t=>t.External),g.Sum(t=>t.Leave))).ToArray();
         string range=Daily.Length==0?"无有效日期":$"{Daily[0].Date} 至 {Daily[^1].Date}";
         Scope=string.Join("  ·  ",new[]{range,query.Project,query.Id!=""?People.FirstOrDefault()?.Name??"指定人员":"",query.Status,query.Search,query.Full?"整月口径":"按各月截止日"}.Where(x=>x!=""));
-        Caption=$"{People.Length} 人    {Projects.Length} 个项目    内部产出 {Total:0.#}    应出勤 {Attendance}    待定 {Pending} 人月    需核对 {Alerts} 项";
         Method="单位为人天。应出勤按在职工作日加各并行行最大加班天数，待定人月未计入。排班与加班按人日去重，内部产出按项目行累加。人员贡献仅反映排班，不能衡量绩效。预警包含所选月份的数据完整性检查。";
     }
     public TableData ProjectTable()=>new("项目大盘",["项目","类型","内部产出","人数","产出占比","日均投入","加班行天","转入","转出","末月环比","排班行天"],Projects.Select(p=>new object?[]{p.Project,p.Type,p.Total,p.Count,Total==0?"—":$"{p.Total/Total:0.0%}",Working==0?null:decimal.Round(p.Regular/Working,2),p.Extra,p.In,p.Out,p.Comparison,p.Days}).ToArray());

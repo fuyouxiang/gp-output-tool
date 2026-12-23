@@ -31,6 +31,8 @@ internal static class FeatureTests
         expect(overview.People.Length==24 && overview.Monthly.Length==3 && overview.Months[0].Month.Month==10,"Cross-month name matching and chronological order");
         expect(overview.Monthly.Sum(t=>t.Total)==overview.Total && overview.Total==overview.Projects.Sum(p=>p.Total) && overview.Leave==overview.Daily.Sum(t=>t.Leave), "Daily, monthly and project reconciliation");
         expect(multi.Issues.Any(i=>i.Code=="change") && multi.Issues.Any(i=>i.Code=="run") && overview.Transfers.Count>0,"Comparable workday alerts, consecutive scheduling and project transfers");
+        overview.RestrictIssues("业务预警","change");
+        expect(overview.Alerts>0 && overview.Issues.All(i=>i.Code=="change") && overview.Caption.EndsWith($"需核对 {overview.Alerts} 项"),"Export confirmation uses filtered warning count");
         periods[0].Links[2]="01";
         expect(new Analysis(periods).View(new()).People.Length==25,"Manual identity split");
         foreach(var m in periods){m.Links[2]="01";m.Input.Options=new Preferences{Streak=0,Change=0};}

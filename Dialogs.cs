@@ -169,7 +169,7 @@ internal sealed partial class MainWindow
     {
         if(months.Count==0)return;
         using var dlg=Dialog("筛选日期区间",218);
-        var hint=LabelFor("含起止日，可跨月。各月的分析截止日仍然生效。",10,true);hint.SetBounds(24,16,490,38);dlg.Controls.Add(hint);
+        var hint=LabelFor(page==2?"含起止日，可跨月。产出管理按整月筛选。":"含起止日，可跨月。各月的分析截止日仍然生效。",10,true);hint.SetBounds(24,16,490,38);dlg.Controls.Add(hint);
         DateTime min=months[0].Month,max=months[^1].Date(months[^1].Input.Length);
         DateTimePicker DateBox(int x,DateTime value)
         {
@@ -191,7 +191,7 @@ internal sealed partial class MainWindow
         var where=LabelFor($"{i.Month:yyyy-MM}   ·   {i.Cell}    {i.Name}    {i.Project}");where.SetBounds(22,60,490,32);
         var text=new TextBox{Multiline=true,ReadOnly=true,BorderStyle=BorderStyle.None,BackColor=Color.White,ForeColor=Navy,ScrollBars=ScrollBars.Vertical,
             Text=$"原始内容    {(i.Raw==""?"（空白或汇总项）":i.Raw)}\r\n\r\n影响    {i.Text}\r\n\r\n建议    {(i.Advice==""?"请按 GP 源行核对。":i.Advice)}"};text.SetBounds(24,111,488,192);dlg.Controls.AddRange([where,text]);
-        var ok=Confirm(dlg,335);ok.Text="定位与校对";ok.DialogResult=DialogResult.OK;
+        var ok=Confirm(dlg,335);ok.Text="定位与校对";ok.DialogResult=DialogResult.OK;dlg.ActiveControl=ok;
         if(Present(dlg,"detail"))EditSelected();
     }
     readonly TextBox words=new(){Multiline=true,AcceptsReturn=true,ScrollBars=ScrollBars.Vertical,BorderStyle=BorderStyle.FixedSingle};
@@ -205,13 +205,13 @@ internal sealed partial class MainWindow
         Add(words,26,105,365,182);
         Add(LabelFor("命中预览",14,true),433,20,360,37);
         Add(LabelFor("全月份    /    项目、匹配词与去重人数",9),433,61,406,28);
-        Add(matches,433,105,410,182);
+        Add(matches,433,105,385,182);
         Add(LabelFor("业务预警",14,true),26,310,330,38);
         Add(LabelFor("连续排班天数"),26,364,127,31);Add(streak,165,365,90,30);
         Add(LabelFor("项目日均变化幅度（%）"),296,364,202,31);Add(change,514,365,102,30);
-        Add(LabelFor("设为 0 可关闭该项预警",9),643,364,215,32);
+        Add(LabelFor("设为 0 可关闭该项预警",9),643,364,177,32);
         Add(zeroAtSix,26,414,550,32);
-        Add(LabelFor("保存后重算已导入的月份。仅关键词和阈值写入程序旁的 settings.json，离职选项本次有效。",9),26,459,827,34);
+        Add(LabelFor("保存后重算已导入的月份。仅关键词和阈值写入程序旁的 settings.json，离职选项本次有效。",9),26,459,794,34);
         Add(Btn("保存并重算",ApplySettings,135,true),26,514,135,37);
         Add(Btn("恢复默认",()=>{FillSettings(new());zeroAtSix.Checked=false;}),175,514,135,37);
         Add(Btn("导入设置",LoadSettings),324,514,135,37);Add(Btn("另存设置",SaveSettings),473,514,135,37);

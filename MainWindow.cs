@@ -98,7 +98,12 @@ internal sealed partial class MainWindow : Form
         }
         title.SetBounds(0,0,Math.Max(0,right),U(45));title.Visible=!full;
         bool has=months.Count>0,showFilters=!full&&page is not (1 or 7)&&has;filters.Visible=showFilters;
-        filters.SetBounds(0,U(52),w,U(51));int y=full?0:showFilters?U(103):U(55);
+        filters.SuspendLayout();
+        bool compact=w<U(990);
+        month.Width=U(compact?98:122);project.Width=U(compact?128:165);person.Width=U(compact?142:180);
+        status.Width=U(compact?93:108);search.Width=U(compact?131:155);dates.Width=U(compact?92:112);
+        filters.SetBounds(0,U(52),w,U(51));filters.ResumeLayout();
+        int y=full?0:showFilters?U(103):U(55);
         actions.Visible=page!=0&&page!=7&&(has||page==1);if(full)actions.Visible=false;
         actions.SetBounds(0,y,w,U(46));if(actions.Visible)y+=U(46);
         info.SetBounds(0,y,w,U(32));info.Visible=!full&&page!=7;if(info.Visible)y+=U(39);
@@ -131,7 +136,7 @@ internal sealed partial class MainWindow : Form
     void Page(int index)
     {
         if(busy)return;if(index!=6)timer.Stop();mode=0;page=index;title.Text=Pages[index];charts.Page=page;charts.Slide=0;
-        BackColor=body.BackColor=page==6?Night:Paper;info.ForeColor=foot.ForeColor=exportAll.ForeColor=page==6?Color.White:Navy;
+        BackColor=body.BackColor=page==6?Night:Paper;title.ForeColor=info.ForeColor=foot.ForeColor=exportAll.ForeColor=page==6?Color.White:Navy;
         for(int i=0;i<nav.Length;i++){nav[i].BackColor=i==page?Teal:Navy;nav[i].ForeColor=i==page?Color.White:Hex("D6E5F2");}
         foreach(Control old in actions.Controls.Cast<Control>().ToArray()){actions.Controls.Remove(old);if(old!=issueLevel&&old!=issueType)old.Dispose();}
         void ActionBar(params Control[] items)=>actions.Controls.AddRange(items);

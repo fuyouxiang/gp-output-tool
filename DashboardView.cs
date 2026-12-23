@@ -45,6 +45,15 @@ internal sealed class DashboardView : Control
         using var f=new Font(Font.FontFamily,size,bold?FontStyle.Bold:FontStyle.Regular);
         TextRenderer.DrawText(g,s,f,r,color,TextFormatFlags.VerticalCenter|TextFormatFlags.SingleLine|TextFormatFlags.EndEllipsis|TextFormatFlags.NoPrefix|(align==1?TextFormatFlags.HorizontalCenter:align==2?TextFormatFlags.Right:TextFormatFlags.Left));
     }
+    float NumberSize(Graphics g,string text,int width,float preferred)
+    {
+        for(float size=preferred;size>8;size--)
+        {
+            using var font=new Font(Font.FontFamily,size,FontStyle.Bold);
+            if(TextRenderer.MeasureText(g,text,font,Size.Empty,TextFormatFlags.SingleLine|TextFormatFlags.NoPrefix).Width<=width)return size;
+        }
+        return 8;
+    }
     protected override void OnPaint(PaintEventArgs e)
     {
         base.OnPaint(e);var g=e.Graphics;hits.Clear();g.SmoothingMode=SmoothingMode.AntiAlias;
@@ -68,13 +77,15 @@ internal sealed class DashboardView : Control
         }
         int ch=U(Dark?94:80),cw=(w-5*gap)/6;
         (string Name,string Value,int To)[] cards=[("内部产出",$"{r.Total:#,##0.#}",2),(r.Pending==0?"应出勤":$"应出勤 · 待定 {r.Pending}",r.Attendance.ToString("N0"),4),("人员数量",r.People.Length.ToString(),4),("加班人天",r.Extra.ToString(),4),("请假人天",$"{r.Leave:0.#}",4),("需核对",r.Alerts.ToString(),5)];
+        // Keep all six values at the same size and fit the longest one, even in windowed presentation mode.
+        float valueSize=cards.Min(c=>NumberSize(g,c.Value,cw-gap-U(5),Dark?21:18));
         for(int i=0;i<6;i++)
         {
             var card=cards[i];var rect=new Rectangle(i*(cw+gap),top,i==5?w-i*(cw+gap):cw,ch);
             Box(g,rect,i==0?Hex("097E74"):Paper);
             Write(g,card.Name,new(rect.X+gap,top+U(6),rect.Width-gap,U(25)),9,i==0?Hex("DBF8EF"):Muted);
-            Write(g,card.Value,new(rect.X+gap,top+U(28),rect.Width-gap,ch-U(31)),Dark?21:18,i==0?Color.White:i==5?Orange:Ink,true);
-            hits.Add((rect,card.Name+" · 查看明细",()=>Navigate?.Invoke(card.To,"")));
+            Write(g,card.Value,new(rect.X+gap,top+U(28),rect.Width-gap,ch-U(31)),valueSize,i==0?Color.White:i==5?Orange:Ink,true);
+            hits.Add((rect,card.Name+" "+card.Value+" · 查看明细",()=>Navigate?.Invoke(card.To,"")));
         }
         top+=ch+gap;if(h-top<U(104))return;
         bool two=(Page==0||Dark)&&h-top>U(310);int height=two?(h-top-gap)/2:h-top;
@@ -132,7 +143,9 @@ internal sealed class DashboardView : Control
             {
                 int d=int.Parse(day.Date[^2..]),ix=d+off-1;
                 Rectangle rect=new(box.X+gap+ix%7*cell,box.Y+U(34)+(ix/7+1)*hh,cell-3,hh-2);
-                Box(g,rect,Color.FromArgb((int)(18+205*day.Total/max),Teal),4);Write(g,d.ToString(),rect,8,day.Total>max*.65m&&!Dark?Color.White:Ink,false,1);
+                Box(g,rect,Color.FromArgb((int)(18+205*day.Total/max),Teal),4);
+                var text=Dark?(day.Total>max*.5m?MainWindow.Night:Ink):(day.Total>max*.78m?Color.White:Ink);
+                Write(g,d.ToString(),rect,8,text,false,1);
                 hits.Add((rect,$"{day.Date}   产出 {day.Total:0.#}",()=>Navigate?.Invoke(-1,day.Date)));
             }
         }

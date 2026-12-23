@@ -33,7 +33,7 @@ foreach ($ext in @('html','xlsx')) {
 }
 if ($env:GITHUB_ACTIONS -eq 'true') {
     $tag = 'v' + ([xml](Get-Content -Raw GpOutput.csproj)).SelectSingleNode('/Project/PropertyGroup/Version').InnerText
-    if (!(Test-Path "docs/$tag/overview.png")) {
+    if (!(Test-Path "docs/$tag/overview.png") -or !(Select-String -Path README.md -SimpleMatch "docs/$tag/overview.png" -Quiet)) {
         # The CI runner might not include Simplified Chinese fonts. Only use this font for fixture screenshots.
         $font = Join-Path $target 'NotoSansSC.ttf'
         Invoke-WebRequest 'https://raw.githubusercontent.com/google/fonts/main/ofl/notosanssc/NotoSansSC%5Bwght%5D.ttf' -OutFile $font -MaximumRetryCount 2
